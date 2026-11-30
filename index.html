@@ -110,6 +110,9 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .info .mono{font-size:12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(208px,1fr));gap:16px}
 .card{position:relative}
+.grid{-webkit-user-select:none;user-select:none}
+.th img{-webkit-user-drag:none}
+.dragsel,.dragsel *{cursor:default!important}
 .sel{width:100%;display:flex;flex-direction:column;gap:8px;padding:6px 6px 10px;border-radius:10px;text-align:left;background:var(--card);border:2px solid var(--card)}
 .sel:hover{border-color:var(--line2)}
 .card.on .sel{background:var(--sel);border-color:var(--acc)}
@@ -260,7 +263,8 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
   <footer class="keys">
     <span><kbd>← → ↑ ↓</kbd> 移动</span>
     <span><kbd>空格</kbd> 选中 / 取消</span>
-    <span><kbd>Shift</kbd> + 点击 连选</span>
+    <span><kbd>按住拖动</kbd> 连选</span>
+    <span><kbd>Shift</kbd> + 点击 选一段</span>
     <span><kbd>Enter</kbd> 微调这一句</span>
     <span><kbd>/</kbd> 搜索</span>
     <span><kbd>E</kbd> 导出</span>
@@ -651,7 +655,7 @@ function updateProgress() {
 function buildCard(c) {
   const el = document.createElement('div');
   el.className = 'card';
-  el.innerHTML = '<button type="button" class="sel" aria-pressed="false"><span class="th"><img alt=""><span class="ov"></span><span class="ck" aria-hidden="true">' + ICON.check +
+  el.innerHTML = '<button type="button" class="sel" aria-pressed="false"><span class="th"><img alt="" draggable="false"><span class="ov"></span><span class="ck" aria-hidden="true">' + ICON.check +
     '</span><span class="bd"></span></span><span class="meta"><span class="no"></span><span class="du"></span></span><span class="tx"></span></button>' +
     '<button type="button" class="tn" aria-label="微调这一句的取帧" title="微调取帧（Enter）">' + ICON.tune + '</button>';
   el.querySelector('.ov').textContent = c.text;
@@ -906,7 +910,7 @@ async function enterPick() {
 function $$seg() { for (const b of document.querySelectorAll('#seg button')) b.setAttribute('aria-pressed', b.dataset.p === S.pos ? 'true' : 'false'); }
 
 /* ---------- 语音识别（Whisper，在浏览器里跑） ---------- */
-const PAGES_URL = 'https://happywalkers.github.io/subtitle-frame-picker/';
+const PAGES_URL = 'https://subtitle-frames.github.io/';
 const TF_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 const MODELS = [
   { id: 'turbo', label: 'whisper-large-v3-turbo · 最准', short: 'large-v3-turbo', repo: 'onnx-community/whisper-large-v3-turbo', gpuOnly: true,
@@ -1242,6 +1246,7 @@ $('#grid').addEventListener('click', e => {
   const card = e.target.closest('.card'); if (!card) return;
   const c = card.cue, i = S.visible.indexOf(c);
   if (e.target.closest('.tn')) { openTune(i); return; }
+  if (D.eat && e.detail > 0) { D.eat = false; return; }
   if (e.shiftKey && S.last >= 0 && S.last < S.visible.length) {
     const a = Math.min(S.last, i), b = Math.max(S.last, i);
     for (let k = a; k <= b; k++) { S.visible[k].sel = true; setSelUI(S.visible[k]); }
@@ -1249,6 +1254,63 @@ $('#grid').addEventListener('click', e => {
   S.last = i; S.focus = i;
   updateCount(); save();
 });
+/* 按住拖动连选：从按下的那张到鼠标所在的那张，一路设成同一个状态；拖回去会恢复原样 */
+const D = { on: false, anchor: -1, cur: -1, mode: false, orig: null, x: 0, y: 0, raf: 0, eat: false };
+$('#grid').addEventListener('pointerdown', e => {
+  if (e.button !== 0 || e.pointerType === 'touch' || e.shiftKey || e.metaKey || e.ctrlKey) return;
+  const card = e.target.closest('.card');
+  if (!card || e.target.closest('.tn')) return;
+  const i = S.visible.indexOf(card.cue);
+  if (i < 0) return;
+  e.preventDefault();
+  card.querySelector('.sel').focus({ preventScroll: true });
+  Object.assign(D, { on: true, anchor: i, cur: i, mode: !card.cue.sel, orig: S.visible.map(c => !!c.sel), x: e.clientX, y: e.clientY });
+  document.body.classList.add('dragsel');
+  applyDrag(i);
+});
+function applyDrag(j) {
+  const a = Math.min(D.anchor, j), b = Math.max(D.anchor, j);
+  const lo = Math.min(a, D.cur), hi = Math.max(b, D.cur);
+  for (let k = lo; k <= hi; k++) {
+    const c = S.visible[k], want = k >= a && k <= b ? D.mode : D.orig[k];
+    if (!!c.sel !== want) { c.sel = want; setSelUI(c); }
+  }
+  D.cur = j;
+  $('#nSel').textContent = S.enabled.filter(c => c.sel).length;
+}
+function dragAt() {
+  const el = document.elementFromPoint(D.x, D.y), card = el && el.closest ? el.closest('#grid .card') : null;
+  if (!card) return;
+  const j = S.visible.indexOf(card.cue);
+  if (j >= 0 && j !== D.cur) applyDrag(j);
+}
+function dragScroll() {
+  D.raf = 0;
+  if (!D.on) return;
+  const top = Math.max(0, $('.top').getBoundingClientRect().bottom), zone = 70, h = window.innerHeight;
+  let dy = 0;
+  if (D.y < top + zone) dy = -Math.ceil((top + zone - D.y) / 5);
+  else if (D.y > h - zone) dy = Math.ceil((D.y - (h - zone)) / 5);
+  if (dy) { window.scrollBy(0, Math.max(-24, Math.min(24, dy))); dragAt(); D.raf = requestAnimationFrame(dragScroll); }
+}
+document.addEventListener('pointermove', e => {
+  if (!D.on) return;
+  D.x = e.clientX; D.y = e.clientY;
+  dragAt();
+  if (!D.raf) D.raf = requestAnimationFrame(dragScroll);
+});
+function endDrag() {
+  if (!D.on) return;
+  D.on = false;
+  document.body.classList.remove('dragsel');
+  if (D.raf) { cancelAnimationFrame(D.raf); D.raf = 0; }
+  D.eat = true; setTimeout(() => { D.eat = false; }, 0);
+  S.last = D.cur; S.focus = D.cur;
+  updateCount(); save();
+}
+document.addEventListener('pointerup', endDrag);
+document.addEventListener('pointercancel', endDrag);
+window.addEventListener('blur', endDrag);
 $('#grid').addEventListener('keydown', e => {
   const card = e.target.closest('.card'); if (!card || e.target.classList.contains('tn')) return;
   const i = S.visible.indexOf(card.cue), cols = gridCols();
