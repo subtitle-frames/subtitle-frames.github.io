@@ -968,7 +968,8 @@ self.onmessage = async (e) => {
       let z = 0; for (const x of e) { x[1] = Math.exp(x[1] - mx); z += x[1]; }
       self.postMessage({ type: 'lang', probs: Object.fromEntries(e.map(([k, v]) => [k, v / z])) });
     } else if (m.type === 'run') {
-      const opt = { return_timestamps: true, task: m.task || 'transcribe' };
+      // 限制每段最多生成的长度，并禁止 6 个词元以上的重复，免得模型卡在「作曲 作曲 作曲…」里一直跑到上限
+      const opt = { return_timestamps: true, task: m.task || 'transcribe', max_new_tokens: 224, no_repeat_ngram_size: 6 };
       if (m.language) opt.language = m.language;
       const out = await pipe(m.audio, opt);
       self.postMessage({ type: 'piece', chunks: (out && out.chunks) || [], text: (out && out.text) || '' });
@@ -980,20 +981,34 @@ function asrWorker() {
   const w = new Worker(URL.createObjectURL(new Blob([ASR_SRC], { type: 'text/javascript' })), { type: 'module' });
   w.onmessage = e => {
     const m = e.data;
-    if (m.type === 'dl') { asrStat('正在下载模型 ' + Math.round(m.progress || 0) + '%（' + Math.round((m.loaded || 0) / 1048576) + ' / ' + Math.round((m.total || 0) / 1048576) + ' MB）…', '', (m.progress || 0) / 100); return; }
+    if (m.type === 'dl') { asrStat((A.everLoaded ? '正在重新加载模型 ' : '正在下载模型 ') + Math.round(m.progress || 0) + '%（' + Math.round((m.loaded || 0) / 1048576) + ' / ' + Math.round((m.total || 0) / 1048576) + ' MB）…', '', (m.progress || 0) / 100); return; }
+    if (m.type === 'loaded') A.everLoaded = true;
     const p = A.pending; if (!p) return;
-    A.pending = null;
+    A.pending = null; clearTimeout(p.to);
     if (m.type === 'error') p.rej(new Error(m.message)); else p.res(m);
   };
   w.onerror = e => {
     e.preventDefault();
-    const p = A.pending; A.pending = null; A.worker = null;
-    if (p) p.rej(new Error('识别线程没能启动：' + (e.message || '可能是脚本下载失败')));
+    killWorker(new Error(A.everLoaded ? 'crash' : '识别线程没能启动：' + (e.message || '可能是脚本下载失败')));
   };
   A.worker = w;
   return w;
 }
-function asrCall(msg, transfer) { return new Promise((res, rej) => { A.pending = { res, rej }; asrWorker().postMessage(msg, transfer || []); }); }
+function killWorker(err) {
+  const p = A.pending;
+  A.pending = null;
+  if (A.worker) { try { A.worker.terminate(); } catch (x) {} }
+  A.worker = null;
+  if (p) { clearTimeout(p.to); p.rej(err); }
+}
+function asrCall(msg, transfer, ms) {
+  return new Promise((res, rej) => {
+    const p = { res, rej, to: 0 };
+    if (ms) p.to = setTimeout(() => killWorker(new Error('timeout')), ms);
+    A.pending = p;
+    asrWorker().postMessage(msg, transfer || []);
+  });
+}
 function asrStat(text, cls, frac) {
   A.stat = text;
   const el = $('#asrStat');
@@ -1199,7 +1214,9 @@ function loadAsrCache() {
     const o = JSON.parse(localStorage.getItem(asrKey(m, conf)) || 'null');
     if (o && Array.isArray(o.cues)) S.asrData = { cues: o.cues.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })), model: m, lang: (conf.lang || 'auto') + '>' + conf.out, src: o.src || '', video: S.video };
   } catch (e) {}
-  if (!A.busy) asrStat(S.asrData ? '已有上次的识别结果：' + S.asrData.cues.filter(c => c.style !== '音乐').length + ' 句。可以直接开始生成，或者重新识别。' : '', S.asrData ? 'ok' : '', null);
+  const part = S.asrData ? null : readPart(m, conf);
+  if (!A.busy) asrStat(S.asrData ? '已有上次的识别结果：' + S.asrData.cues.filter(c => c.style !== '音乐').length + ' 句。可以直接开始生成，或者重新识别。'
+    : part ? '上次识别到第 ' + part.next + ' / ' + part.n + ' 段，点「继续识别」接着来。' : '', S.asrData ? 'ok' : '', null);
 }
 function fillModels() {
   let pref = {};
@@ -1216,10 +1233,22 @@ function renderAsr() {
   if (m) $('#asrNote').textContent = '会用' + (GPU.gpu ? '显卡（WebGPU）' : 'CPU（WASM，会比较慢）') + '运行。第一次要下载约 ' + m.pick(GPU).mb + ' MB 的模型，之后缓存在浏览器里。音频只在本机处理，不会上传。' +
     ($('#asrOut').value === 'zh' ? '翻译成中文是让 Whisper 直接按中文输出，模型越大越通顺，小模型经常翻得不对。' : $('#asrOut').value === 'en' && m.id === 'turbo' ? 'large-v3-turbo 主要练的是转写，翻译成英文不如 whisper-small。' : '');
   const b = $('#asrGo');
-  b.textContent = A.busy ? '停止' : S.asrData ? '重新识别' : '开始识别';
+  const part = S.video && !A.busy ? readPart($('#asrModel').value, asrConf()) : null;
+  b.textContent = A.busy ? '停止' : part ? '继续识别' : S.asrData ? '重新识别' : '开始识别';
   b.disabled = !(S.vinfo && S.vinfo.ok);
   $('#asrModel').disabled = A.busy; $('#asrLang').disabled = A.busy; $('#asrOut').disabled = A.busy;
 }
+const median = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+const partKey = (model, conf) => asrKey(model, conf) + ':part';
+function readPart(model, conf) {
+  try { const o = JSON.parse(localStorage.getItem(partKey(model, conf)) || 'null'); return o && o.next > 0 && Array.isArray(o.found) ? o : null; } catch (e) { return null; }
+}
+// 一段识别超过几秒就在状态后面显示已用时间，免得看起来像卡住
+setInterval(() => {
+  if (!A.busy || !A.curT0) return;
+  const s = Math.round((performance.now() - A.curT0) / 1000);
+  if (s >= 8) $('#asrStat').textContent = A.stat + ' · 这一段已用 ' + s + ' 秒';
+}, 1000);
 async function runAsr() {
   if (A.busy) { A.cancel = true; asrStat('正在停下…', '', null); return; }
   if (!(S.video && S.vinfo && S.vinfo.ok)) return;
@@ -1227,29 +1256,35 @@ async function runAsr() {
   const model = MODELS.find(m => m.id === $('#asrModel').value) || MODELS[MODELS.length - 1], conf = asrConf();
   if (model.gpuOnly && !GPU.gpu) { asrStat('这个模型需要显卡（WebGPU），换一个模型试试', 'bad', null); return; }
   let dev = GPU.gpu ? 'webgpu' : 'wasm';
-  A.busy = true; A.cancel = false; renderAsr(); renderLoad();
+  A.busy = true; A.cancel = false; A.curT0 = 0; renderAsr(); renderLoad();
   const video = S.video, t0 = performance.now();
   try {
     asrStat('正在提取音轨…', '', 0);
     const pcm = await extractAudio(video);
     if (A.cancel) throw new Error('cancel');
     asrStat('正在加载模型…', '', 0);
-    try { await asrCall({ type: 'load', repo: model.repo, device: dev, dtype: model.pick({ gpu: dev === 'webgpu', f16: GPU.f16 }).dtype }); }
+    let loadMsg = { type: 'load', repo: model.repo, device: dev, dtype: model.pick({ gpu: dev === 'webgpu', f16: GPU.f16 }).dtype };
+    try { await asrCall(loadMsg); }
     catch (e) {
       if (dev !== 'webgpu' || model.gpuOnly || /fetch|network|import|load script|启动/i.test(String(e.message))) throw e;
       dev = 'wasm'; asrStat('显卡没加载成功，改用 CPU…', '', 0);
-      await asrCall({ type: 'load', repo: model.repo, device: dev, dtype: model.pick({ gpu: false }).dtype });
+      loadMsg = { type: 'load', repo: model.repo, device: dev, dtype: model.pick({ gpu: false }).dtype };
+      await asrCall(loadMsg);
     }
     if (A.cancel) throw new Error('cancel');
-    const pieces = cutPieces(pcm, 16000).filter(p => p.loud > 2e-6), found = [];
+    const pieces = cutPieces(pcm, 16000).filter(p => p.loud > 2e-6);
+    // 上次没跑完的话，从停下的那一段接着来
+    let part = readPart(model.id, conf);
+    if (part && part.n !== pieces.length) part = null;
+    const found = part ? part.found.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })) : [];
     // 音频语言：没指定就自己检测（取开头、中间、后面三段投票，避开只看到 OP 的情况）
-    let src = conf.lang;
+    let src = conf.lang || (part && part.src) || '';
     if (!src && conf.out !== 'zh' && pieces.length) {
       asrStat('正在检测音频语言…', '', 0);
       const sum = {};
       for (const f of [0.3, 0.55, 0.8]) {
         const p = pieces[Math.min(pieces.length - 1, Math.floor(pieces.length * f))], audio = pcm.slice(p.a, p.b);
-        const r = await asrCall({ type: 'detect', audio }, [audio.buffer]);
+        const r = await asrCall({ type: 'detect', audio }, [audio.buffer], 180000);
         for (const [k, v] of Object.entries(r.probs)) sum[k] = (sum[k] || 0) + v;
       }
       src = Object.entries(sum).sort((a, b) => b[1] - a[1])[0][0];
@@ -1260,31 +1295,54 @@ async function runAsr() {
       : conf.out === 'en' ? (src === 'en' ? { language: 'en', task: 'transcribe' } : { language: src, task: 'translate' })
       : { language: src, task: 'transcribe' };
     const srcLabel = src ? '音频是' + langName(src) + '，' : '';
-    const tr0 = performance.now();
-    for (let i = 0; i < pieces.length; i++) {
+    const first = part ? part.next : 0, times = [];
+    let skipped = 0, errs = 0;
+    if (part) asrStat('接着上次的进度，从第 ' + (first + 1) + ' / ' + pieces.length + ' 段开始…', '', first / pieces.length);
+    for (let i = first; i < pieces.length; i++) {
       if (A.cancel) throw new Error('cancel');
-      const p = pieces[i], audio = pcm.slice(p.a, p.b);
-      const r = await asrCall({ type: 'run', audio, language: job.language, task: job.task }, [audio.buffer]);
-      found.push(...cleanAsr(r.chunks, p.a / 16000, p.b / 16000));
-      const el = (performance.now() - tr0) / 1000, left = el / (i + 1) * (pieces.length - i - 1);
-      asrStat(srcLabel + '正在识别 ' + (i + 1) + ' / ' + pieces.length + ' 段 · 已找到 ' + found.length + ' 句 · 还要约 ' + fmtDur(left), '', (i + 1) / pieces.length);
+      const p = pieces[i];
+      // 看门狗：一段跑得比平时慢太多（或者线程没了），就重启识别线程，这一段再试一次，还不行就跳过
+      const limit = times.length >= 3 ? Math.max(90000, 6 * median(times)) : 240000;
+      let r = null;
+      for (let attempt = 0; attempt < 2 && !r; attempt++) {
+        const audio = pcm.slice(p.a, p.b), t1 = performance.now();
+        A.curT0 = t1;
+        try { r = await asrCall({ type: 'run', audio, language: job.language, task: job.task }, [audio.buffer], limit); times.push(performance.now() - t1); }
+        catch (e) {
+          A.curT0 = 0;
+          if (A.cancel) throw new Error('cancel');
+          const why = String(e && e.message);
+          if (why !== 'timeout' && why !== 'crash') { errs++; break; }
+          asrStat('第 ' + (i + 1) + ' 段' + (why === 'timeout' ? '超时' : '让识别线程崩了') + '，正在重启识别线程…', '', i / pieces.length);
+          await asrCall(loadMsg, null, 300000);
+        }
+      }
+      A.curT0 = 0;
+      if (r) found.push(...cleanAsr(r.chunks, p.a / 16000, p.b / 16000)); else skipped++;
+      if (errs > 5) throw new Error('出错太多次，先停下了');
+      try { localStorage.setItem(partKey(model.id, conf), JSON.stringify({ n: pieces.length, next: i + 1, src, found: found.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
+      const per = times.length ? times.reduce((s, x) => s + x, 0) / times.length / 1000 : 0;
+      asrStat(srcLabel + '正在识别 ' + (i + 1) + ' / ' + pieces.length + ' 段 · 已找到 ' + found.length + ' 句' + (per ? ' · 还要约 ' + fmtDur(per * (pieces.length - i - 1)) : ''), '', (i + 1) / pieces.length);
     }
     const cues = tidyAsr(found);
     if (job.language === 'zh') await toSimplified(cues);
     if (S.video !== video) return;
     S.asrData = { cues, model: model.id, lang: (conf.lang || 'auto') + '>' + conf.out, src: src || '', video };
-    try { localStorage.setItem(asrKey(model.id, conf), JSON.stringify({ when: Date.now(), src: src || '', cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
-    asrStat('识别完成：' + srcLabel + cues.filter(c => c.style !== '音乐').length + ' 句，用时 ' + fmtDur((performance.now() - t0) / 1000) + '（' + (dev === 'webgpu' ? '显卡' : 'CPU') + '）', 'ok', null);
+    try {
+      localStorage.setItem(asrKey(model.id, conf), JSON.stringify({ when: Date.now(), src: src || '', cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) }));
+      localStorage.removeItem(partKey(model.id, conf));
+    } catch (e) {}
+    asrStat('识别完成：' + srcLabel + cues.filter(c => c.style !== '音乐').length + ' 句，用时 ' + fmtDur((performance.now() - t0) / 1000) + '（' + (dev === 'webgpu' ? '显卡' : 'CPU') + '）' + (skipped ? '，有 ' + skipped + ' 段识别不出来，跳过了' : ''), 'ok', null);
     if (S.source === 'asr') applySource();
   } catch (e) {
     const msg = String((e && e.message) || e);
-    if (msg === 'cancel') asrStat('已停止', '', null);
+    if (msg === 'cancel') asrStat(readPart(model.id, conf) ? '已停止。进度已经保存，再点「继续识别」会接着来。' : '已停止', '', null);
     else if (window.claude || /fetch|network|import|load script|启动|CORS/i.test(msg)) {
       asrStat('没能下载模型（' + msg + '）。在 Claude 里打开的版本不能下载模型，请用 GitHub Pages 上的版本：', 'bad', null);
       const a = document.createElement('a'); a.href = PAGES_URL; a.textContent = PAGES_URL; a.target = '_blank'; a.rel = 'noopener';
       $('#asrStat').appendChild(a);
-    } else asrStat('识别失败：' + msg, 'bad', null);
-  } finally { A.busy = false; A.cancel = false; renderAsr(); renderLoad(); }
+    } else asrStat('识别失败：' + msg + (readPart(model.id, conf) ? '。进度已经保存，可以点「继续识别」。' : ''), 'bad', null);
+  } finally { A.busy = false; A.cancel = false; A.curT0 = 0; renderAsr(); renderLoad(); }
 }
 $('#srcg').addEventListener('click', e => { const b = e.target.closest('.src[data-src]'); if (!b || A.busy) return; setSource(b.dataset.src); });
 $('#asrGo').addEventListener('click', runAsr);
