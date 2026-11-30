@@ -33,6 +33,8 @@
 
 - 模型用的是 [transformers.js](https://github.com/huggingface/transformers.js) 加载的 Whisper，第一次使用会从 Hugging Face 下载模型，之后缓存在浏览器里。
 - 浏览器支持 WebGPU 时用显卡跑，可以选 `whisper-large-v3-turbo`；不支持时用 CPU（WASM），建议选 `whisper-base`。
+- 音频语言可以指定，也可以自动检测（取开头、中间、后面三段投票）。
+- 输出文字可以选原文、英文或中文。英文用的是 Whisper 自带的翻译；中文是让 Whisper 直接按中文输出，相当于顺手翻译，结果会转成简体。翻译质量跟模型大小关系很大。
 - 音轨直接从 MP4 里读出来，不会把整个视频读进内存；其他格式会退回到整个文件解码。
 - 一段超过 7.5 秒、或者带 ♪ 的片段会归到“音乐”组，默认不显示，通常是 OP / ED 的歌词。
 
