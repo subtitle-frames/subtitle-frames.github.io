@@ -252,8 +252,8 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
       <div class="asr" id="asrBox" hidden>
         <div class="asrr">
           <label class="fld"><span class="mt">模型</span><select id="asrModel"></select></label>
-          <label class="fld"><span class="mt">音频语言</span><select id="asrLang"><option value="">自动检测</option><option value="ja">日语</option><option value="zh">中文</option><option value="en">英语</option><option value="ko">韩语</option></select></label>
-          <label class="fld"><span class="mt">输出文字</span><select id="asrOut"><option value="orig">原文（跟音频一样）</option><option value="zh">中文（翻译）</option><option value="en">英文（翻译）</option></select></label>
+          <label class="fld"><span class="mt">音频语言</span><select id="asrLang"><option value="">自动检测</option><option value="ja">日语</option><option value="zh">中文</option><option value="en">英语</option><option value="ko">韩语</option><option value="yue">粤语</option><option value="fr">法语</option><option value="de">德语</option><option value="es">西班牙语</option><option value="ru">俄语</option><option value="it">意大利语</option><option value="pt">葡萄牙语</option><option value="th">泰语</option><option value="vi">越南语</option></select></label>
+          <label class="fld"><span class="mt">输出文字</span><select id="asrOut"><option value="orig">原文（跟音频一样）</option><option value="zh">中文（翻译）</option><option value="en">英文（翻译）</option><option value="ja">日语（翻译）</option><option value="ko">韩语（翻译）</option><option value="fr">法语（翻译）</option><option value="de">德语（翻译）</option><option value="es">西班牙语（翻译）</option><option value="ru">俄语（翻译）</option></select></label>
           <label class="fld" id="engFld"><span class="mt">翻译方式</span><select id="asrEng"><option value="mt">日→中翻译模型（推荐）</option><option value="chrome">Chrome 自带（先转英文）</option></select></label>
           <button type="button" class="btn" id="asrGo">开始识别</button>
         </div>
@@ -1295,9 +1295,10 @@ const langName = c => LANG_NAME[c] || c;
 // 翻成中文时，日语用浏览器里跑的日→中翻译模型（eng: 'mt'），其他情况用 Chrome 自带的翻译
 const asrConf = () => ({ lang: $('#asrLang').value, out: $('#asrOut').value, eng: $('#asrOut').value === 'zh' && $('#asrEng').value === 'mt' ? 'mt' : 'chrome' });
 const hasTr = () => 'Translator' in self;
-// 中文 / 英文输出分两步：先按原文转写（单独存一份），再翻译。
-// 浏览器没有翻译功能时，英文退回 Whisper 自带的翻译；中文只有日语能翻（用翻译模型）
+// 翻译输出分两步：先按原文转写（单独存一份），再翻译。
+// 浏览器没有翻译功能时，英文退回 Whisper 自带的翻译；中文只有日语能翻（用翻译模型）；其他语言做不了
 const canTr = conf => (conf.eng === 'mt' && (!conf.lang || conf.lang === 'ja')) || hasTr();
+const cantOut = conf => conf.out !== 'orig' && conf.out !== 'en' && !canTr(conf);
 const bconfOf = conf => (conf.out !== 'orig' && canTr(conf) ? { lang: conf.lang, out: 'orig' } : conf);
 function asrKey(model, conf) { return 'tcjz-asr3:' + S.video.name + ':' + S.video.size + ':' + model + ':' + (conf.lang || 'auto') + '>' + conf.out + (conf.eng === 'mt' && conf.out === 'zh' ? '+mt' : ''); }
 function readCache(m, conf) {
@@ -1348,15 +1349,16 @@ function renderAsr() {
       ? '中文是先按原文转写，再用专门的日→中翻译模型逐句翻（在浏览器里运行，第一次下载约 ' + MT.mb + ' MB）。人名可以在下面填对照，译名会前后一致。' +
         (hasTr() ? '音频不是日语时，改用 Chrome 自带的翻译。' : '这个模型只能翻日语。') + '识别错的字也会被翻错，转写用大一点的模型。'
       : hasTr()
-      ? '中文 / 英文是先按原文转写，再用 Chrome 自带的翻译逐句翻（日语 → 中文会先翻成英文再翻成中文，所以不会特别地道）。第一次要让 Chrome 下载翻译语言包。识别错的字也会被翻错，想翻得准，转写用大一点的模型。'
+      ? '译文是先按原文转写，再用 Chrome 自带的翻译逐句翻（两边都不是英语时，会先翻成英语再翻过去）。每种语言第一次用要让 Chrome 下载一个翻译语言包。识别错的字也会被翻错，想翻得准，转写用大一点的模型。'
       : out === 'zh' ? '这个浏览器没有内置翻译（需要电脑版 Chrome / Edge 138 以上）。日语可以把翻译方式换成「日→中翻译模型」，其他语言请先选「原文」。'
+      : out !== 'en' ? '这个浏览器没有内置翻译（需要电脑版 Chrome / Edge 138 以上），翻成' + langName(out) + '暂时做不到，请先选「原文」。'
       : 'Whisper 自带的英文翻译质量一般；换成电脑版 Chrome / Edge 138 以上，可以用更好的翻译。');
   const b = $('#asrGo'), conf = asrConf(), bc = bconfOf(conf), tr = bc !== conf, mid = $('#asrModel').value;
   $('#engFld').hidden = out !== 'zh'; $('#glossBox').hidden = conf.eng !== 'mt';
   const base = S.video && !A.busy && tr && !S.asrData ? readCache(mid, bc) : null;
   const part = S.video && !A.busy && !base ? readPart(mid, bc) : null;
   b.textContent = A.busy ? '停止' : A.needGesture ? '下载翻译包并翻译' : base ? '翻译' : part ? '继续识别' : S.asrData ? (tr ? '重新翻译' : '重新识别') : '开始识别';
-  b.disabled = !(S.vinfo && S.vinfo.ok) || (out === 'zh' && !canTr(conf));
+  b.disabled = !(S.vinfo && S.vinfo.ok) || cantOut(conf);
   $('#asrModel').disabled = A.busy; $('#asrLang').disabled = A.busy; $('#asrOut').disabled = A.busy;
 }
 const median = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
@@ -1505,7 +1507,7 @@ async function runAsr() {
   if (A.busy) { A.cancel = true; asrStat('正在停下…', '', null); return; }
   if (!(S.video && S.vinfo && S.vinfo.ok)) return;
   const conf = asrConf(), bconf = bconfOf(conf), needTr = bconf !== conf;
-  if (conf.out === 'zh' && !canTr(conf)) { asrStat('这个浏览器没有内置翻译：翻成中文只能用「日→中翻译模型」，音频语言要选日语或自动检测。或者换电脑版 Chrome / Edge 138 以上。', 'bad', null); return; }
+  if (cantOut(conf)) { asrStat(conf.out === 'zh' ? '这个浏览器没有内置翻译：翻成中文只能用「日→中翻译模型」，音频语言要选日语或自动检测。或者换电脑版 Chrome / Edge 138 以上。' : '这个浏览器没有内置翻译，翻不成' + langName(conf.out) + '。请先选「原文」，或者换电脑版 Chrome / Edge 138 以上。', 'bad', null); return; }
   A.needGesture = false;
   if (needTr) { const c0 = readCache($('#asrModel').value, bconf), s0 = conf.lang || (c0 && c0.src) || ''; if (!(conf.eng === 'mt' && s0 === 'ja')) primeTr(s0, conf.out); }
   await GPU.ready;
@@ -1591,7 +1593,7 @@ async function runAsr() {
     try {
       localStorage.removeItem(partKey(model.id, bconf));
       // 原文重新识别过了，之前翻出来的结果就作废
-      for (const o of ['zh', 'en']) for (const eng of ['chrome', 'mt']) { const k = asrKey(model.id, { lang: conf.lang, out: o, eng }); if (k !== asrKey(model.id, bconf)) localStorage.removeItem(k); }
+      for (const o of [...$('#asrOut').options].map(x => x.value).filter(v => v !== 'orig')) for (const eng of ['chrome', 'mt']) { const k = asrKey(model.id, { lang: conf.lang, out: o, eng }); if (k !== asrKey(model.id, bconf)) localStorage.removeItem(k); }
     } catch (e) {}
     }
     srcLabel = src ? '音频是' + langName(src) + '，' : '';
