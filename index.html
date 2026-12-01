@@ -7,6 +7,21 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23F5A524' stroke-width='2' stroke-linecap='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='M7 15h10M9 11.5h6'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script>
+// 多线程需要「跨源隔离」；GitHub Pages 没法设置响应头，所以用一个小的 service worker 补上，第一次打开会自动刷新一次
+(() => {
+  try {
+    if (self.crossOriginIsolated || self.claude || window.claude || !('serviceWorker' in navigator) || /[?&]nocoi\b/.test(location.search)) return;
+    if (!(location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) return;
+    const k = 'tcjz-coi-reload';
+    const reloadOnce = () => { if (sessionStorage.getItem(k)) return; sessionStorage.setItem(k, '1'); location.reload(); };
+    navigator.serviceWorker.register('coi-sw.js').then(() => {
+      if (navigator.serviceWorker.controller) reloadOnce();
+      else navigator.serviceWorker.addEventListener('controllerchange', reloadOnce);
+    }).catch(() => {});
+  } catch (e) {}
+})();
+</script>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 /* VOICE: 放映室里的小工具，安静、利落，让画面自己说话
@@ -933,21 +948,34 @@ async function toSimplified(cues) {
   } catch (e) {}
 }
 const MODELS = [
-  { id: 'turbo', label: 'whisper-large-v3-turbo · 最准', short: 'large-v3-turbo', repo: 'onnx-community/whisper-large-v3-turbo', gpuOnly: true,
-    pick: g => (g.f16 ? { dtype: { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }, mb: 565 } : { dtype: { encoder_model: 'q4', decoder_model_merged: 'q4' }, mb: 760 }) },
+  { id: 'turbo', label: 'whisper-large-v3-turbo · 最准', short: 'large-v3-turbo', repo: 'onnx-community/whisper-large-v3-turbo',
+    pick: g => (g.gpu ? (g.f16 ? { dtype: { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }, mb: 565 } : { dtype: { encoder_model: 'q4', decoder_model_merged: 'q4' }, mb: 760 }) : { dtype: { encoder_model: 'q4', decoder_model_merged: 'q4' }, mb: 760 }) },
   { id: 'small', label: 'whisper-small · 均衡', short: 'whisper-small', repo: 'onnx-community/whisper-small',
     pick: g => (g.gpu ? (g.f16 ? { dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' }, mb: 410 } : { dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, mb: 590 }) : { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: 250 }) },
   { id: 'base', label: 'whisper-base · 最快', short: 'whisper-base', repo: 'onnx-community/whisper-base',
     pick: g => (g.gpu ? { dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, mb: 210 } : { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: 80 }) }
 ];
 const modelName = id => (MODELS.find(m => m.id === id) || { short: id }).short;
-const GPU = { gpu: false, f16: false };
+const GPU = { gpu: false, f16: false, why: '' };
 GPU.ready = (async () => {
-  try { if (navigator.gpu) { const a = await navigator.gpu.requestAdapter(); if (a) { GPU.gpu = true; GPU.f16 = a.features.has('shader-f16'); } } } catch (e) {}
+  try {
+    if (!navigator.gpu) { GPU.why = 'none'; return; }
+    const a = await navigator.gpu.requestAdapter();
+    if (!a) { GPU.why = 'noadapter'; return; }
+    const inf = a.info || {}, txt = [inf.vendor, inf.architecture, inf.device, inf.description].join(' ');
+    // 软件模拟的「显卡」（SwiftShader 之类）比 CPU 还慢，当作没有
+    if (a.isFallbackAdapter || inf.isFallbackAdapter || /swiftshader|llvmpipe|lavapipe|software/i.test(txt)) { GPU.why = 'soft'; return; }
+    GPU.gpu = true; GPU.f16 = a.features.has('shader-f16');
+  } catch (e) { GPU.why = 'error'; }
 })();
 const A = { worker: null, busy: false, cancel: false, pending: null, stat: '' };
 const ASR_SRC = `import { pipeline, env, Tensor } from '${TF_URL}';
 env.allowLocalModels = false;
+let threads = 1;
+try {
+  if (self.crossOriginIsolated) { threads = Math.max(2, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) * 0.75))); env.backends.onnx.wasm.numThreads = threads; }
+  else env.backends.onnx.wasm.numThreads = 1;
+} catch (x) {}
 let pipe = null, key = '';
 self.onmessage = async (e) => {
   const m = e.data;
@@ -961,7 +989,7 @@ self.onmessage = async (e) => {
           progress_callback: p => { if (p.status === 'progress_total') self.postMessage({ type: 'dl', progress: p.progress, loaded: p.loaded, total: p.total }); } });
         key = k;
       }
-      self.postMessage({ type: 'loaded' });
+      self.postMessage({ type: 'loaded', threads, device: m.device });
     } else if (m.type === 'detect') {
       // transformers.js 不会自己检测语言（不指定就当英语），这里自己算：看解码器第一步在各语言标记上的概率
       const inp = await pipe.processor(m.audio);
@@ -988,8 +1016,12 @@ function asrWorker() {
   const w = new Worker(URL.createObjectURL(new Blob([ASR_SRC], { type: 'text/javascript' })), { type: 'module' });
   w.onmessage = e => {
     const m = e.data;
-    if (m.type === 'dl') { asrStat((A.everLoaded ? '正在重新加载模型 ' : '正在下载模型 ') + Math.round(m.progress || 0) + '%（' + Math.round((m.loaded || 0) / 1048576) + ' / ' + Math.round((m.total || 0) / 1048576) + ' MB）…', '', (m.progress || 0) / 100); return; }
-    if (m.type === 'loaded') A.everLoaded = true;
+    if (m.type === 'dl') {
+      // transformers.js 报的「总量」会比真实下载量大（turbo 报 1342 MB，实际只下 760 MB 左右），所以用我们自己知道的大小当分母
+      const ld = m.loaded || 0, tot = Math.max((A.expectMB || 0) * 1048576, ld) || m.total || 1, fr = Math.min(0.99, ld / tot);
+      asrStat((A.everLoaded ? '正在重新加载模型 ' : '正在下载模型 ') + Math.round(fr * 100) + '%（' + Math.round(ld / 1048576) + ' / ' + Math.round(tot / 1048576) + ' MB）…', '', fr); return;
+    }
+    if (m.type === 'loaded') { A.everLoaded = true; A.threads = m.threads || 1; }
     const p = A.pending; if (!p) return;
     A.pending = null; clearTimeout(p.to);
     if (m.type === 'error') p.rej(new Error(m.message)); else p.res(m);
@@ -1243,15 +1275,22 @@ function fillModels() {
   let pref = {};
   try { pref = JSON.parse(localStorage.getItem('tcjz-asr-pref') || '{}') || {}; } catch (e) {}
   const sel = $('#asrModel');
-  sel.innerHTML = MODELS.map(m => '<option value="' + m.id + '"' + (m.gpuOnly && !GPU.gpu ? ' disabled' : '') + '>' + m.label + ' · 约 ' + m.pick(GPU).mb + ' MB' + (m.gpuOnly && !GPU.gpu ? '（需要 WebGPU）' : '') + '</option>').join('');
-  const want = MODELS.find(m => m.id === pref.model && !(m.gpuOnly && !GPU.gpu));
-  sel.value = want ? want.id : (GPU.gpu ? 'turbo' : 'base');
+  sel.innerHTML = MODELS.map(m => '<option value="' + m.id + '"' + '>' + m.label + ' · 约 ' + m.pick(GPU).mb + ' MB</option>').join('');
+  // pref.v < 2：旧版本只能在显卡上用 turbo，没有显卡的人被默认选成了 base，这里让他们重新从 turbo 开始
+  const want = pref.v >= 2 ? MODELS.find(m => m.id === pref.model) : null;
+  sel.value = want ? want.id : 'turbo';
   if (typeof pref.lang === 'string' && [...$('#asrLang').options].some(o => o.value === pref.lang)) $('#asrLang').value = pref.lang;
   if (typeof pref.out === 'string' && [...$('#asrOut').options].some(o => o.value === pref.out)) $('#asrOut').value = pref.out;
 }
+// 粗略的速度提示（CPU 上）：数字来自在 8 核以上的普通笔记本上的实测，慢的电脑会更久
+function speedHint(id) {
+  const k = self.crossOriginIsolated ? 1 : 3;
+  return id === 'turbo' ? '最准，一集约 ' + 20 * k + '–' + 30 * k + ' 分钟' : id === 'small' ? '准确度够用，一集约 ' + 8 * k + '–' + 12 * k + ' 分钟' : '很快（一集几分钟），但认错的字会比较多';
+}
 function renderAsr() {
   const m = MODELS.find(x => x.id === $('#asrModel').value), out = $('#asrOut').value;
-  if (m) $('#asrNote').textContent = '会用' + (GPU.gpu ? '显卡（WebGPU）' : 'CPU（WASM，会比较慢）') + '运行。第一次要下载约 ' + m.pick(GPU).mb + ' MB 的模型，之后缓存在浏览器里。音频只在本机处理，不会上传。' +
+  if (m) $('#asrNote').textContent = (GPU.gpu ? '会用显卡（WebGPU）运行。' : '这台电脑用不了显卡加速，会用 CPU' + (self.crossOriginIsolated ? '（多线程）' : '（单线程，更慢）') + '运行：' + speedHint(m.id) + '。') +
+    '第一次要下载约 ' + m.pick(GPU).mb + ' MB 的模型，之后缓存在浏览器里。音频只在本机处理，不会上传。' +
     (out === 'orig' ? '' : hasTr()
       ? '中文 / 英文是先按原文转写，再用 Chrome 自带的翻译逐句翻（日语 → 中文会先翻成英文再翻成中文，所以不会特别地道）。第一次要让 Chrome 下载翻译语言包。识别错的字也会被翻错，想翻得准，转写用大一点的模型。'
       : out === 'zh' ? '这个浏览器没有内置翻译（需要电脑版 Chrome / Edge 138 以上），翻成中文暂时做不到，请先选「原文」。'
@@ -1340,7 +1379,6 @@ async function runAsr() {
   if (needTr) { const c0 = readCache($('#asrModel').value, bconf); primeTr(conf.lang || (c0 && c0.src) || '', conf.out); }
   await GPU.ready;
   const model = MODELS.find(m => m.id === $('#asrModel').value) || MODELS[MODELS.length - 1];
-  if (model.gpuOnly && !GPU.gpu) { asrStat('这个模型需要显卡（WebGPU），换一个模型试试', 'bad', null); return; }
   let dev = GPU.gpu ? 'webgpu' : 'wasm';
   A.busy = true; A.cancel = false; A.curT0 = 0; renderAsr(); renderLoad();
   const video = S.video, t0 = performance.now();
@@ -1353,11 +1391,13 @@ async function runAsr() {
     const pcm = await extractAudio(video);
     if (A.cancel) throw new Error('cancel');
     asrStat('正在加载模型…', '', 0);
+    A.expectMB = model.pick({ gpu: dev === 'webgpu', f16: GPU.f16 }).mb;
     let loadMsg = { type: 'load', repo: model.repo, device: dev, dtype: model.pick({ gpu: dev === 'webgpu', f16: GPU.f16 }).dtype };
     try { await asrCall(loadMsg); }
     catch (e) {
-      if (dev !== 'webgpu' || model.gpuOnly || /fetch|network|import|load script|启动/i.test(String(e.message))) throw e;
+      if (dev !== 'webgpu' || /fetch|network|import|load script|启动/i.test(String(e.message))) throw e;
       dev = 'wasm'; asrStat('显卡没加载成功，改用 CPU…', '', 0);
+      A.expectMB = model.pick({ gpu: false }).mb;
       loadMsg = { type: 'load', repo: model.repo, device: dev, dtype: model.pick({ gpu: false }).dtype };
       await asrCall(loadMsg);
     }
@@ -1410,7 +1450,7 @@ async function runAsr() {
       if (errs > 5) throw new Error('出错太多次，先停下了');
       try { localStorage.setItem(partKey(model.id, bconf), JSON.stringify({ n: pieces.length, next: i + 1, src, found: found.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
       const per = times.length ? times.reduce((s, x) => s + x, 0) / times.length / 1000 : 0;
-      asrStat(srcLabel + '正在识别 ' + (i + 1) + ' / ' + pieces.length + ' 段 · 已找到 ' + found.length + ' 句' + (per ? ' · 还要约 ' + fmtDur(per * (pieces.length - i - 1)) : ''), '', (i + 1) / pieces.length);
+      asrStat(srcLabel + '正在识别 ' + (i + 1) + ' / ' + pieces.length + ' 段 · 已找到 ' + found.length + ' 句' + (per ? ' · 还要约 ' + fmtDur(per * (pieces.length - i - 1)) : '') + (dev === 'wasm' && A.threads ? ' · CPU ' + A.threads + ' 线程' : ''), '', (i + 1) / pieces.length);
     }
     cues = tidyAsr(found);
     if (job.language === 'zh' && job.task === 'transcribe') await toSimplified(cues);
@@ -1449,7 +1489,7 @@ async function runAsr() {
 $('#srcg').addEventListener('click', e => { const b = e.target.closest('.src[data-src]'); if (!b || A.busy) return; setSource(b.dataset.src); });
 $('#asrGo').addEventListener('click', runAsr);
 for (const id of ['#asrModel', '#asrLang', '#asrOut']) $(id).addEventListener('change', () => {
-  try { localStorage.setItem('tcjz-asr-pref', JSON.stringify({ model: $('#asrModel').value, lang: $('#asrLang').value, out: $('#asrOut').value })); } catch (e) {}
+  try { localStorage.setItem('tcjz-asr-pref', JSON.stringify({ v: 2, model: $('#asrModel').value, lang: $('#asrLang').value, out: $('#asrOut').value })); } catch (e) {}
   A.needGesture = false; loadAsrCache(); if (S.source === 'asr') applySource(); renderAsr();
 });
 fillModels();
