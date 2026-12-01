@@ -101,6 +101,9 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .seg button{height:28px;padding:0 12px;border-radius:6px;border:0;background:transparent;color:var(--mute);font-size:13px}
 .seg button[aria-pressed=true]{background:var(--line2);color:#fff}
 .ovg{margin-left:auto;gap:10px}
+.zoom{display:flex;align-items:center;gap:8px;color:var(--mute)}
+.zoom input{width:120px;accent-color:var(--acc);cursor:pointer}
+.zoom svg{flex:none}
 .sw{width:40px;height:22px;border-radius:11px;border:0;padding:0;position:relative;background:#3A3D44;transition:background .15s;flex:none}
 .sw i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
 .sw[aria-pressed=true]{background:var(--acc)}.sw[aria-pressed=true] i{left:21px}
@@ -109,7 +112,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .body{flex:1;padding:16px 28px 24px;display:flex;flex-direction:column;gap:14px}
 .info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
 .info .mono{font-size:12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(208px,1fr));gap:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--cw,340px),100%),1fr));gap:16px}
 .card{position:relative}
 .grid{-webkit-user-select:none;user-select:none}
 .th img{-webkit-user-drag:none}
@@ -127,8 +130,8 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .card.on .ck{background:var(--acc);border-color:var(--acc)}.card.on .ck svg{opacity:1}
 .bd{position:absolute;left:36px;top:9px;padding:2px 6px;border-radius:4px;background:rgba(17,18,20,.75);font-family:var(--mono);font-size:11px;color:var(--acc)}
 .bd:empty{display:none}
-.meta{display:flex;justify-content:space-between;padding:0 4px;font-family:var(--mono);font-size:12px;color:var(--mute)}
-.tx{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;padding:0 4px;font-size:13px;line-height:1.45;min-height:38px}
+.meta{display:flex;justify-content:space-between;padding:0 4px;font-family:var(--mono);font-size:var(--mfs,12px);color:var(--mute)}
+.tx{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;padding:0 4px;font-size:var(--tfs,13px);line-height:1.45;min-height:calc(var(--tfs,13px)*2.9)}
 .tn{position:absolute;top:12px;right:12px;width:32px;height:32px;border-radius:6px;border:0;background:rgba(17,18,20,.7);color:var(--ink);display:flex;align-items:center;justify-content:center}
 .tn:hover{background:rgba(17,18,20,.92);color:var(--acc)}
 .none{margin:40px 0;text-align:center;color:var(--mute)}
@@ -168,7 +171,7 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
 .toast.show{opacity:1}
 #vids{position:fixed;left:0;bottom:0;width:2px;height:2px;overflow:hidden;opacity:.01;pointer-events:none}
 #vids video{width:2px;height:2px}
-@media (max-width:720px){.top{position:static}.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.top,.bar,.body,.keys{padding-left:16px;padding-right:16px}.ovg{margin-left:0}.cg{grid-template-columns:repeat(4,minmax(0,1fr))}.load{padding-top:32px}h1{font-size:26px}.modal{padding:12px}.dlg{padding:16px}.acts{margin-left:0}}
+@media (max-width:720px){.top{position:static}.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.zg{display:none}.top,.bar,.body,.keys{padding-left:16px;padding-right:16px}.ovg{margin-left:0}.cg{grid-template-columns:repeat(4,minmax(0,1fr))}.load{padding-top:32px}h1{font-size:26px}.modal{padding:12px}.dlg{padding:16px}.acts{margin-left:0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -254,6 +257,9 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
     <div class="grp" role="group" aria-label="取帧位置"><span class="lb">取帧</span>
       <div class="seg" id="seg"><button type="button" data-p="start" aria-pressed="false">起点</button><button type="button" data-p="mid" aria-pressed="true">中间</button><button type="button" data-p="end" aria-pressed="false">末尾</button></div>
     </div>
+    <div class="grp zg" role="group" aria-label="缩略图大小"><span class="lb">大小</span>
+      <label class="zoom" title="缩略图大小（快捷键 + / −）"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1" y="1" width="4" height="4" rx=".8"/><rect x="7" y="1" width="4" height="4" rx=".8"/><rect x="1" y="7" width="4" height="4" rx=".8"/><rect x="7" y="7" width="4" height="4" rx=".8"/></svg><input type="range" id="zoom" min="160" max="640" step="20" value="340" aria-label="缩略图大小"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="11" height="9" rx="1.2"/></svg></label>
+    </div>
     <div class="grp ovg"><span>叠加字幕</span><button type="button" class="sw" id="sw" aria-pressed="false" aria-label="叠加字幕"><i></i></button><span class="lb" id="swHint"></span></div>
   </div>
   <div class="prog" id="prog"><i id="progI"></i></div>
@@ -269,6 +275,7 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
     <span><kbd>Shift</kbd> + 点击 选一段</span>
     <span><kbd>Enter</kbd> 微调这一句</span>
     <span><kbd>/</kbd> 搜索</span>
+    <span><kbd>+</kbd> <kbd>−</kbd> 缩放</span>
     <span><kbd>E</kbd> 导出</span>
   </footer>
 </main>
@@ -626,7 +633,7 @@ function kick(prio) {
 async function runWorker(w) {
   w.on = true;
   const sess = S.sess, v = pool[w.v];
-  const TW = 400, TH = Math.round(400 * S.vinfo.h / S.vinfo.w);
+  const TW = 640, TH = Math.round(TW * S.vinfo.h / S.vinfo.w);
   const cv = document.createElement('canvas'); cv.width = TW; cv.height = TH;
   const ctx = cv.getContext('2d');
   try {
@@ -636,7 +643,7 @@ async function runWorker(w) {
       const t = frameTime(c);
       try {
         await withVideo(v, async () => { await seek(v, t); ctx.drawImage(v, 0, 0, TW, TH); });
-        const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
+        const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8));
         if (sess !== S.sess) break;
         if (blob) { if (c.thumbUrl) URL.revokeObjectURL(c.thumbUrl); c.thumbUrl = URL.createObjectURL(blob); paintThumb(c); }
       } catch (e) {}
@@ -1954,8 +1961,28 @@ document.addEventListener('keydown', e => {
   if (S.screen !== 'pick') return;
   if (e.key === 'e' || e.key === 'E') { e.preventDefault(); doExport(); }
   else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
+  else if (e.key === '+' || e.key === '=') { e.preventDefault(); setZoom(+$('#zoom').value + 60, true); }
+  else if (e.key === '-' || e.key === '_') { e.preventDefault(); setZoom(+$('#zoom').value - 60, true); }
   else if (/^Arrow/.test(e.key) && !e.target.closest('.card')) { e.preventDefault(); focusCard(S.focus || 0); }
 });
+
+/* ---------- 缩略图大小 ---------- */
+function setZoom(px, save) {
+  const z = $('#zoom'), lo = +z.min, hi = +z.max;
+  px = Math.max(lo, Math.min(hi, Math.round(px / 20) * 20));
+  // 换列数会让内容跳走，所以记住屏幕上最靠上的那张卡，改完再滚回去
+  const g = $('#grid'), cards = g.children;
+  let anchor = null, top0 = 0;
+  for (const c of cards) { const r = c.getBoundingClientRect(); if (r.bottom > 120) { anchor = c; top0 = r.top; break; } }
+  z.value = px;
+  g.style.setProperty('--cw', px + 'px');
+  g.style.setProperty('--tfs', (px >= 480 ? 16 : px >= 300 ? 14 : 13) + 'px');
+  g.style.setProperty('--mfs', (px >= 480 ? 14 : px >= 300 ? 13 : 12) + 'px');
+  if (anchor && S.screen === 'pick') window.scrollBy(0, anchor.getBoundingClientRect().top - top0);
+  if (save) { try { localStorage.setItem('tcjz-zoom', String(px)); } catch (e) {} }
+}
+$('#zoom').addEventListener('input', () => setZoom(+$('#zoom').value, true));
+{ let z = 340; try { const v = +localStorage.getItem('tcjz-zoom'); if (v >= 160 && v <= 640) z = v; } catch (e) {} setZoom(z, false); }
 
 getDl();
 renderLoad();
