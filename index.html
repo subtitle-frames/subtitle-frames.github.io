@@ -95,7 +95,11 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .asrr{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}
 .fld{display:flex;flex-direction:column;gap:6px;flex:1 1 200px}
 .fld:first-child{flex:1.6 1 260px}
-.fld select{height:36px;border-radius:8px;background:var(--card2);border:1px solid var(--line2);padding:0 8px;font-size:13px}
+.fld select,.fld input{height:36px;border-radius:8px;background:var(--card2);border:1px solid var(--line2);padding:0 8px;font-size:13px}
+.fld textarea{min-height:64px;border-radius:8px;background:var(--card2);border:1px solid var(--line2);padding:8px;font-size:13px;resize:vertical;font-family:inherit;color:inherit}
+.llm{display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px dashed var(--line)}
+.llm[hidden]{display:none}
+.llm .fld{flex:1 1 220px}
 .asr .prog{border-radius:2px;overflow:hidden}
 .asr .st:empty{display:none}
 .st a{color:var(--acc)}
@@ -251,7 +255,18 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
           <label class="fld"><span class="mt">模型</span><select id="asrModel"></select></label>
           <label class="fld"><span class="mt">音频语言</span><select id="asrLang"><option value="">自动检测</option><option value="ja">日语</option><option value="zh">中文</option><option value="en">英语</option><option value="ko">韩语</option></select></label>
           <label class="fld"><span class="mt">输出文字</span><select id="asrOut"><option value="orig">原文（跟音频一样）</option><option value="zh">中文（翻译）</option><option value="en">英文（翻译）</option></select></label>
+          <label class="fld" id="engFld"><span class="mt">翻译方式</span><select id="asrEng"><option value="chrome">Chrome 自带（离线，一般）</option><option value="llm">大模型接口（更准）</option></select></label>
           <button type="button" class="btn" id="asrGo">开始识别</button>
+        </div>
+        <div class="llm" id="llmBox" hidden>
+          <div class="asrr">
+            <label class="fld"><span class="mt">接口地址（OpenAI 兼容）</span><input id="llmUrl" type="text" spellcheck="false" placeholder="http://localhost:11434/v1" autocomplete="off"></label>
+            <label class="fld"><span class="mt">模型名</span><input id="llmModel" type="text" spellcheck="false" placeholder="qwen2.5:7b" autocomplete="off"></label>
+            <label class="fld"><span class="mt">密钥（本机服务可留空）</span><input id="llmKey" type="password" spellcheck="false" placeholder="sk-…" autocomplete="off"></label>
+          </div>
+          <label class="fld"><span class="mt">人名 / 术语对照（可选，一行一个）</span><textarea id="llmGloss" spellcheck="false" placeholder="ルーディ=鲁迪&#10;シルフィ=希露菲&#10;ロキシー=洛琪希"></textarea></label>
+          <p class="fine" id="llmNote">支持 Ollama、llama.cpp 的 llama-server、LM Studio，以及 DeepSeek、OpenAI 这类在线接口。地址和密钥只存在这个浏览器里，只发给你填的这个地址。<button type="button" class="lnk" id="llmTest">测试连接</button></p>
+          <p class="st" id="llmStat"></p>
         </div>
         <p class="fine" id="asrNote"></p>
         <div class="prog" id="asrProg" hidden><i id="asrBar"></i></div>
@@ -948,11 +963,11 @@ async function toSimplified(cues) {
   } catch (e) {}
 }
 const MODELS = [
-  { id: 'turbo', label: 'whisper-large-v3-turbo · 最准', short: 'large-v3-turbo', repo: 'onnx-community/whisper-large-v3-turbo',
+  { id: 'turbo', label: 'whisper-large-v3-turbo · 最准', short: 'large-v3-turbo', repo: 'onnx-community/whisper-large-v3-turbo_timestamped',
     pick: g => (g.gpu ? (g.f16 ? { dtype: { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' }, mb: 565 } : { dtype: { encoder_model: 'q4', decoder_model_merged: 'q4' }, mb: 760 }) : { dtype: { encoder_model: 'q4', decoder_model_merged: 'q4' }, mb: 760 }) },
-  { id: 'small', label: 'whisper-small · 均衡', short: 'whisper-small', repo: 'onnx-community/whisper-small',
+  { id: 'small', label: 'whisper-small · 均衡', short: 'whisper-small', repo: 'onnx-community/whisper-small_timestamped',
     pick: g => (g.gpu ? (g.f16 ? { dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' }, mb: 410 } : { dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, mb: 590 }) : { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: 250 }) },
-  { id: 'base', label: 'whisper-base · 最快', short: 'whisper-base', repo: 'onnx-community/whisper-base',
+  { id: 'base', label: 'whisper-base · 最快', short: 'whisper-base', repo: 'onnx-community/whisper-base_timestamped',
     pick: g => (g.gpu ? { dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, mb: 210 } : { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: 80 }) }
 ];
 const modelName = id => (MODELS.find(m => m.id === id) || { short: id }).short;
@@ -1004,7 +1019,7 @@ self.onmessage = async (e) => {
       self.postMessage({ type: 'lang', probs: Object.fromEntries(e.map(([k, v]) => [k, v / z])) });
     } else if (m.type === 'run') {
       // 限制每段最多生成的长度，并禁止 6 个词元以上的重复，免得模型卡在「作曲 作曲 作曲…」里一直跑到上限
-      const opt = { return_timestamps: true, task: m.task || 'transcribe', max_new_tokens: 224, no_repeat_ngram_size: 6 };
+      const opt = { return_timestamps: 'word', task: m.task || 'transcribe', max_new_tokens: 224, no_repeat_ngram_size: 6 };
       if (m.language) opt.language = m.language;
       const out = await pipe(m.audio, opt);
       self.postMessage({ type: 'piece', chunks: (out && out.chunks) || [], text: (out && out.text) || '' });
@@ -1203,6 +1218,28 @@ function collapseRepeats(t) {
   do { prev = t; t = t.replace(/(.{2,30}?)(?:[\s、，。,.!?！？…]*\1){2,}/gu, '$1'); } while (t !== prev);
   return t;
 }
+// 词级时间戳 → 一句一句。
+// Whisper 自己切的句子，开头常常从上一句结束的地方算起（中间的沉默也算在里面），截帧会截到还没开口的画面；
+// 词级时间戳是从模型的注意力里对齐出来的，每个词什么时候开口基本是准的。这里按停顿 / 句末标点重新把词合成句子。
+const NOSPACE = /^(?:ja|zh|yue|th|lo|km|my)$/;
+function groupWords(words, lang) {
+  const nosp = NOSPACE.test(lang || ''), gapMax = nosp ? 0.25 : 0.7, durMax = nosp ? 8 : 7;
+  const endRe = nosp ? /[。！？!?…][」』）)"”]*\s*$/ : /[。！？!?….][」』）)"”']*\s*$/;  // 有空格的语言里，句号也算句末
+  const out = []; let cur = null;
+  const push = () => { if (cur) { const t = cur.text.replace(/\s+/g, ' ').trim(); if (t) out.push({ text: t, timestamp: [cur.s, cur.e] }); } cur = null; };
+  for (const w of words) {
+    const ts = w.timestamp || [];
+    if (ts[0] == null || !(w.text || '').trim()) continue;
+    const e = ts[1] == null ? ts[0] + 0.4 : Math.max(ts[1], ts[0] + 0.05);
+    if (cur) {
+      const gap = ts[0] - cur.e;
+      if (gap >= gapMax || endRe.test(cur.text) || (ts[0] - cur.s > durMax && gap >= 0.12)) push();
+    }
+    if (!cur) cur = { s: ts[0], e, text: w.text }; else { cur.e = Math.max(cur.e, e); cur.text += w.text; }
+  }
+  push();
+  return out;
+}
 function cleanAsr(chunks, off, end) {
   const out = [];
   for (const ch of chunks) {
@@ -1219,8 +1256,24 @@ function cleanAsr(chunks, off, end) {
   }
   return out;
 }
-function tidyAsr(list) {
+// 唱歌（OP / ED）：每秒只有一两个字，远低于说话的速度。先找出明显慢的，再把夹在它们旁边、也偏慢的一起算进去
+function markSung(list, lang) {
+  const nosp = NOSPACE.test(lang || ''), slow = nosp ? 2.2 : 5.5, semi = nosp ? 3.4 : 8;
+  const cps = c => (c.text.match(/[\p{L}\p{N}]/gu) || []).length / Math.max(0.1, c.end - c.start);
+  const sung = list.map(c => c.style !== '语音' || (c.end - c.start >= 2 && cps(c) < slow));
+  const near = (a, b) => b >= 0 && b < list.length && (Math.abs(list[a].start - list[b].end) < 2 || Math.abs(list[b].start - list[a].end) < 2);
+  for (let pass = 0; pass < 2; pass++) {
+    const order = pass ? list.map((_, i) => list.length - 1 - i) : list.map((_, i) => i);
+    for (const i of order) {
+      if (sung[i] || list[i].end - list[i].start < 1.5 || cps(list[i]) >= semi) continue;
+      if ((i > 0 && sung[i - 1] && near(i, i - 1)) || (i + 1 < list.length && sung[i + 1] && near(i, i + 1))) sung[i] = true;
+    }
+  }
+  list.forEach((c, i) => { if (sung[i] && c.style === '语音') c.style = '音乐'; });
+}
+function tidyAsr(list, lang) {
   list.sort((a, b) => a.start - b.start);
+  markSung(list, lang);
   // 连着三段以上、每段都很长（≥6 秒）几乎不停顿的，多半是 OP / ED 在唱歌
   for (let i = 0; i < list.length;) {
     let j = i;
@@ -1243,12 +1296,13 @@ function tidyAsr(list) {
 }
 const LANG_NAME = { ja: '日语', zh: '中文', en: '英语', ko: '韩语', yue: '粤语', fr: '法语', de: '德语', es: '西班牙语', ru: '俄语', it: '意大利语', pt: '葡萄牙语', th: '泰语', vi: '越南语' };
 const langName = c => LANG_NAME[c] || c;
-const asrConf = () => ({ lang: $('#asrLang').value, out: $('#asrOut').value });
+const asrConf = () => ({ lang: $('#asrLang').value, out: $('#asrOut').value, eng: $('#asrOut').value !== 'orig' && $('#asrEng').value === 'llm' ? 'llm' : 'chrome' });
 const hasTr = () => 'Translator' in self;
 // 中文 / 英文输出分两步：先按原文转写（单独存一份），再用 Chrome 自带的翻译去翻。
 // 浏览器没有翻译功能时，英文退回 Whisper 自带的翻译，中文做不了
-const bconfOf = conf => (conf.out !== 'orig' && hasTr() ? { lang: conf.lang, out: 'orig' } : conf);
-function asrKey(model, conf) { return 'tcjz-asr2:' + S.video.name + ':' + S.video.size + ':' + model + ':' + (conf.lang || 'auto') + '>' + conf.out; }
+const canTr = conf => conf.eng === 'llm' || hasTr();
+const bconfOf = conf => (conf.out !== 'orig' && canTr(conf) ? { lang: conf.lang, out: 'orig' } : conf);
+function asrKey(model, conf) { return 'tcjz-asr3:' + S.video.name + ':' + S.video.size + ':' + model + ':' + (conf.lang || 'auto') + '>' + conf.out + (conf.eng === 'llm' && conf.out !== 'orig' ? '+llm' : ''); }
 function readCache(m, conf) {
   try {
     const o = JSON.parse(localStorage.getItem(asrKey(m, conf)) || 'null');
@@ -1281,6 +1335,7 @@ function fillModels() {
   sel.value = want ? want.id : 'turbo';
   if (typeof pref.lang === 'string' && [...$('#asrLang').options].some(o => o.value === pref.lang)) $('#asrLang').value = pref.lang;
   if (typeof pref.out === 'string' && [...$('#asrOut').options].some(o => o.value === pref.out)) $('#asrOut').value = pref.out;
+  if (pref.eng === 'llm') $('#asrEng').value = 'llm';
 }
 // 粗略的速度提示（CPU 上）：数字来自在 8 核以上的普通笔记本上的实测，慢的电脑会更久
 function speedHint(id) {
@@ -1291,15 +1346,18 @@ function renderAsr() {
   const m = MODELS.find(x => x.id === $('#asrModel').value), out = $('#asrOut').value;
   if (m) $('#asrNote').textContent = (GPU.gpu ? '会用显卡（WebGPU）运行。' : '这台电脑用不了显卡加速，会用 CPU' + (self.crossOriginIsolated ? '（多线程）' : '（单线程，更慢）') + '运行：' + speedHint(m.id) + '。') +
     '第一次要下载约 ' + m.pick(GPU).mb + ' MB 的模型，之后缓存在浏览器里。音频只在本机处理，不会上传。' +
-    (out === 'orig' ? '' : hasTr()
+    (out === 'orig' ? '' : $('#asrEng').value === 'llm'
+      ? '中文 / 英文是先按原文转写，再逐句交给你填的大模型翻译（每次带上前面几句和你的人名对照，译法会前后一致）。识别错的字也会被翻错，转写用大一点的模型。'
+      : hasTr()
       ? '中文 / 英文是先按原文转写，再用 Chrome 自带的翻译逐句翻（日语 → 中文会先翻成英文再翻成中文，所以不会特别地道）。第一次要让 Chrome 下载翻译语言包。识别错的字也会被翻错，想翻得准，转写用大一点的模型。'
       : out === 'zh' ? '这个浏览器没有内置翻译（需要电脑版 Chrome / Edge 138 以上），翻成中文暂时做不到，请先选「原文」。'
       : 'Whisper 自带的英文翻译质量一般；换成电脑版 Chrome / Edge 138 以上，可以用更好的翻译。');
   const b = $('#asrGo'), conf = asrConf(), bc = bconfOf(conf), tr = bc !== conf, mid = $('#asrModel').value;
+  $('#engFld').hidden = out === 'orig'; $('#llmBox').hidden = !(out !== 'orig' && conf.eng === 'llm');
   const base = S.video && !A.busy && tr && !S.asrData ? readCache(mid, bc) : null;
   const part = S.video && !A.busy && !base ? readPart(mid, bc) : null;
   b.textContent = A.busy ? '停止' : A.needGesture ? '下载翻译包并翻译' : base ? '翻译' : part ? '继续识别' : S.asrData ? (tr ? '重新翻译' : '重新识别') : '开始识别';
-  b.disabled = !(S.vinfo && S.vinfo.ok) || (out === 'zh' && !hasTr());
+  b.disabled = !(S.vinfo && S.vinfo.ok) || (out === 'zh' && !canTr(conf));
   $('#asrModel').disabled = A.busy; $('#asrLang').disabled = A.busy; $('#asrOut').disabled = A.busy;
 }
 const median = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
@@ -1370,13 +1428,89 @@ async function translateCues(cues, src, tgt) {
   }
   todo.forEach((c, i) => { c.text = tgt === 'zh' ? zhPunct(items[i].t) : items[i].t; });
 }
+/* ---------- 翻译：大模型接口（OpenAI 兼容：Ollama / llama-server / LM Studio / DeepSeek / OpenAI …） ---------- */
+const LLM_KEY = 'tcjz-llm';
+function llmFill() {
+  let o = {}; try { o = JSON.parse(localStorage.getItem(LLM_KEY) || '{}') || {}; } catch (e) {}
+  $('#llmUrl').value = o.url || ''; $('#llmModel').value = o.model || ''; $('#llmKey').value = o.key || ''; $('#llmGloss').value = o.gloss || '';
+}
+const llmConf = () => ({ url: $('#llmUrl').value.trim().replace(/\/+$/, ''), model: $('#llmModel').value.trim(), key: $('#llmKey').value.trim(), gloss: $('#llmGloss').value });
+function llmSave() { try { localStorage.setItem(LLM_KEY, JSON.stringify(llmConf())); } catch (e) {} }
+async function llmChat(conf, messages) {
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 240000);
+  A.ctl = ctl;
+  let r;
+  try {
+    r = await fetch(conf.url + '/chat/completions', { method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', ...(conf.key ? { authorization: 'Bearer ' + conf.key } : {}) },
+      body: JSON.stringify({ model: conf.model, messages, temperature: 0.2, stream: false }) });
+  } catch (e) {
+    if (A.cancel) throw new Error('cancel');
+    throw new Error(ctl.signal.aborted ? '接口 4 分钟没有回应' : '连不上 ' + conf.url + '。服务没开，或者没有允许这个网页访问它（Ollama 要用 OLLAMA_ORIGINS 放行这个网址；Chrome 问「是否允许访问本地网络」要点允许）');
+  } finally { clearTimeout(to); A.ctl = null; }
+  if (!r.ok) { let t = ''; try { t = (await r.text()).replace(/\s+/g, ' ').slice(0, 160); } catch (e) {} throw new Error('接口返回 ' + r.status + (t ? '：' + t : '')); }
+  let j; try { j = await r.json(); } catch (e) { throw new Error('接口返回的不是 JSON，地址是不是少了 /v1？'); }
+  const c = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+  if (typeof c !== 'string') throw new Error('接口返回的内容看不懂');
+  return c.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+}
+// 一次翻 8 句，带上前面几句「原文 → 译文」（保持人名、语气一致）和用户的人名对照。
+// 按编号一行一句地要回来；缺了的那几句再单独要一次
+async function llmTranslateCues(cues, src, tgt) {
+  const conf = llmConf();
+  if (!conf.url || !conf.model) throw new Error('先把接口地址和模型名填好');
+  const todo = cues.filter(c => c.style !== '音乐');
+  const lines = todo.map(c => c.text.replace(/\s+/g, ' ').trim());
+  const out = new Array(lines.length).fill('');
+  const gloss = conf.gloss.split('\n').map(x => x.trim()).filter(Boolean);
+  const to = tgt === 'zh' ? '简体中文' : tgt === 'en' ? '英语' : langName(tgt);
+  const sys = '你是专业的影视字幕翻译，尤其熟悉日本动漫。把' + (src ? langName(src) : '外语') + '台词翻译成' + to + '字幕：口语化、简短自然，意思准确，语气符合说话人。台词来自语音识别，偶尔有错字，请结合上下文推断本意。同一个人名、术语前后译法必须一致。只输出译文，不要解释。' +
+    (gloss.length ? '\n人名 / 术语对照（必须照用）：\n' + gloss.join('\n') : '');
+  const clean = t => t.replace(/^[「『"“]|[」』"”]$/g, '').replace(/^译文\s*[:：]\s*/, '').replace(/\s+/g, ' ').trim();
+  const B = 8;
+  for (let i = 0; i < lines.length; i += B) {
+    if (A.cancel) throw new Error('cancel');
+    const ids = []; for (let k = i; k < Math.min(lines.length, i + B); k++) ids.push(k);
+    const done = []; for (let j = Math.max(0, i - 4); j < i; j++) if (out[j]) done.push(lines[j] + ' → ' + out[j]);
+    const user = (done.length ? '上文（已经翻好的，只用来保持人名和语气一致，不要再翻）：\n' + done.join('\n') + '\n\n' : '') +
+      '请翻译下面 ' + ids.length + ' 句。按编号逐行输出译文，格式「编号. 译文」，一句一行，编号和句数必须和原文一致，不要合并、不要漏句：\n' + ids.map((k, n) => (n + 1) + '. ' + lines[k]).join('\n');
+    const got = {};
+    for (const ln of (await llmChat(conf, [{ role: 'system', content: sys }, { role: 'user', content: user }])).split('\n')) {
+      const m = ln.match(/^\s*(\d+)\s*[.．、:：)）]\s*(.+)$/);
+      if (m && +m[1] >= 1 && +m[1] <= ids.length && !got[+m[1]]) got[+m[1]] = clean(m[2]);
+    }
+    for (let n = 0; n < ids.length; n++) {
+      const k = ids[n];
+      if (got[n + 1]) { out[k] = got[n + 1]; continue; }
+      if (A.cancel) throw new Error('cancel');
+      const one = await llmChat(conf, [{ role: 'system', content: sys }, { role: 'user', content: (done.length ? '上文（只供参考）：\n' + done.join('\n') + '\n\n' : '') + '请翻译这一句，只输出译文：\n' + lines[k] }]);
+      out[k] = clean(one.split('\n')[0]) || lines[k];
+    }
+    asrStat('正在翻译 ' + Math.min(lines.length, i + B) + ' / ' + lines.length + '（大模型）…', '', Math.min(lines.length, i + B) / lines.length);
+  }
+  todo.forEach((c, i) => { c.text = out[i] || c.text; });
+}
+async function llmTest() {
+  const st = $('#llmStat'), conf = llmConf();
+  st.className = 'st'; st.textContent = '正在连接…';
+  if (!conf.url || !conf.model) { st.className = 'st bad'; st.textContent = '先把接口地址和模型名填好'; return; }
+  A.cancel = false;
+  try {
+    const r = await llmChat(conf, [{ role: 'user', content: '把日语「仲直りできるよね」翻译成简体中文，只回答译文。' }]);
+    st.className = 'st ok'; st.textContent = '连接正常。模型回答：' + r.split('\n')[0].slice(0, 60);
+    llmSave();
+  } catch (e) { st.className = 'st bad'; st.textContent = String((e && e.message) || e); }
+}
+llmFill();
+for (const id of ['#llmUrl', '#llmModel', '#llmKey', '#llmGloss']) $(id).addEventListener('input', llmSave);
+$('#llmTest').addEventListener('click', llmTest);
 async function runAsr() {
-  if (A.busy) { A.cancel = true; asrStat('正在停下…', '', null); return; }
+  if (A.busy) { A.cancel = true; if (A.ctl) A.ctl.abort(); asrStat('正在停下…', '', null); return; }
   if (!(S.video && S.vinfo && S.vinfo.ok)) return;
   const conf = asrConf(), bconf = bconfOf(conf), needTr = bconf !== conf;
-  if (conf.out === 'zh' && !hasTr()) { asrStat('这个浏览器没有内置翻译，没法翻成中文。请先选「原文」，或者换电脑版 Chrome / Edge 138 以上。', 'bad', null); return; }
+  if (conf.out === 'zh' && !canTr(conf)) { asrStat('这个浏览器没有内置翻译，没法翻成中文。请先选「原文」，或者换电脑版 Chrome / Edge 138 以上。', 'bad', null); return; }
   A.needGesture = false;
-  if (needTr) { const c0 = readCache($('#asrModel').value, bconf); primeTr(conf.lang || (c0 && c0.src) || '', conf.out); }
+  if (needTr && conf.eng !== 'llm') { const c0 = readCache($('#asrModel').value, bconf); primeTr(conf.lang || (c0 && c0.src) || '', conf.out); }
   await GPU.ready;
   const model = MODELS.find(m => m.id === $('#asrModel').value) || MODELS[MODELS.length - 1];
   let dev = GPU.gpu ? 'webgpu' : 'wasm';
@@ -1423,6 +1557,7 @@ async function runAsr() {
     // 这一步只做转写（原文）。翻译交给后面的翻译步骤；浏览器没有翻译功能时，英文才让 Whisper 自己翻
     const job = !needTr && conf.out === 'en' && src !== 'en' ? { language: src, task: 'translate' } : { language: src, task: 'transcribe' };
     srcLabel = src ? '音频是' + langName(src) + '，' : '';
+    const outLang = job.task === 'translate' ? 'en' : src;
     const first = part ? part.next : 0, times = [];
     let errs = 0;
     if (part) asrStat('接着上次的进度，从第 ' + (first + 1) + ' / ' + pieces.length + ' 段开始…', '', first / pieces.length);
@@ -1446,20 +1581,20 @@ async function runAsr() {
         }
       }
       A.curT0 = 0;
-      if (r) found.push(...cleanAsr(r.chunks, p.a / 16000, p.b / 16000)); else skipped++;
+      if (r) found.push(...cleanAsr(groupWords(r.chunks, outLang), p.a / 16000, p.b / 16000)); else skipped++;
       if (errs > 5) throw new Error('出错太多次，先停下了');
       try { localStorage.setItem(partKey(model.id, bconf), JSON.stringify({ n: pieces.length, next: i + 1, src, found: found.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
       const per = times.length ? times.reduce((s, x) => s + x, 0) / times.length / 1000 : 0;
       asrStat(srcLabel + '正在识别 ' + (i + 1) + ' / ' + pieces.length + ' 段 · 已找到 ' + found.length + ' 句' + (per ? ' · 还要约 ' + fmtDur(per * (pieces.length - i - 1)) : '') + (dev === 'wasm' && A.threads ? ' · CPU ' + A.threads + ' 线程' : ''), '', (i + 1) / pieces.length);
     }
-    cues = tidyAsr(found);
+    cues = tidyAsr(found, outLang);
     if (job.language === 'zh' && job.task === 'transcribe') await toSimplified(cues);
     if (S.video !== video) return;
     saveCache(model.id, bconf, src, cues);
     try {
       localStorage.removeItem(partKey(model.id, bconf));
       // 原文重新识别过了，之前翻出来的结果就作废
-      for (const o of ['zh', 'en']) if (o !== bconf.out) localStorage.removeItem(asrKey(model.id, { lang: conf.lang, out: o }));
+      for (const o of ['zh', 'en']) for (const eng of ['chrome', 'llm']) { const k = asrKey(model.id, { lang: conf.lang, out: o, eng }); if (k !== asrKey(model.id, bconf)) localStorage.removeItem(k); }
     } catch (e) {}
     }
     srcLabel = src ? '音频是' + langName(src) + '，' : '';
@@ -1467,7 +1602,7 @@ async function runAsr() {
     if (needTr && src && src !== conf.out) {
       stage = 'tr';
       final = cues.map(c => ({ ...c }));
-      await translateCues(final, src, conf.out);
+      if (conf.eng === 'llm') await llmTranslateCues(final, src, conf.out); else await translateCues(final, src, conf.out);
       if (S.video !== video) return;
     }
     if (needTr) saveCache(model.id, conf, src, final);
@@ -1488,8 +1623,8 @@ async function runAsr() {
 }
 $('#srcg').addEventListener('click', e => { const b = e.target.closest('.src[data-src]'); if (!b || A.busy) return; setSource(b.dataset.src); });
 $('#asrGo').addEventListener('click', runAsr);
-for (const id of ['#asrModel', '#asrLang', '#asrOut']) $(id).addEventListener('change', () => {
-  try { localStorage.setItem('tcjz-asr-pref', JSON.stringify({ v: 2, model: $('#asrModel').value, lang: $('#asrLang').value, out: $('#asrOut').value })); } catch (e) {}
+for (const id of ['#asrModel', '#asrLang', '#asrOut', '#asrEng']) $(id).addEventListener('change', () => {
+  try { localStorage.setItem('tcjz-asr-pref', JSON.stringify({ v: 2, model: $('#asrModel').value, lang: $('#asrLang').value, out: $('#asrOut').value, eng: $('#asrEng').value })); } catch (e) {}
   A.needGesture = false; loadAsrCache(); if (S.source === 'asr') applySource(); renderAsr();
 });
 fillModels();
