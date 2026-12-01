@@ -232,7 +232,7 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
         <div class="asrr">
           <label class="fld"><span class="mt">模型</span><select id="asrModel"></select></label>
           <label class="fld"><span class="mt">音频语言</span><select id="asrLang"><option value="">自动检测</option><option value="ja">日语</option><option value="zh">中文</option><option value="en">英语</option><option value="ko">韩语</option></select></label>
-          <label class="fld"><span class="mt">输出文字</span><select id="asrOut"><option value="orig">原文（跟音频一样）</option><option value="zh">中文（翻译，实验性）</option><option value="en">英文（翻译）</option></select></label>
+          <label class="fld"><span class="mt">输出文字</span><select id="asrOut"><option value="orig">原文（跟音频一样）</option><option value="zh">中文（翻译）</option><option value="en">英文（翻译）</option></select></label>
           <button type="button" class="btn" id="asrGo">开始识别</button>
         </div>
         <p class="fine" id="asrNote"></p>
@@ -1205,17 +1205,31 @@ function tidyAsr(list) {
 const LANG_NAME = { ja: '日语', zh: '中文', en: '英语', ko: '韩语', yue: '粤语', fr: '法语', de: '德语', es: '西班牙语', ru: '俄语', it: '意大利语', pt: '葡萄牙语', th: '泰语', vi: '越南语' };
 const langName = c => LANG_NAME[c] || c;
 const asrConf = () => ({ lang: $('#asrLang').value, out: $('#asrOut').value });
+const hasTr = () => 'Translator' in self;
+// 中文 / 英文输出分两步：先按原文转写（单独存一份），再用 Chrome 自带的翻译去翻。
+// 浏览器没有翻译功能时，英文退回 Whisper 自带的翻译，中文做不了
+const bconfOf = conf => (conf.out !== 'orig' && hasTr() ? { lang: conf.lang, out: 'orig' } : conf);
 function asrKey(model, conf) { return 'tcjz-asr2:' + S.video.name + ':' + S.video.size + ':' + model + ':' + (conf.lang || 'auto') + '>' + conf.out; }
-function loadAsrCache() {
-  if (!S.video) return;
-  const m = $('#asrModel').value, conf = asrConf();
-  S.asrData = null;
+function readCache(m, conf) {
   try {
     const o = JSON.parse(localStorage.getItem(asrKey(m, conf)) || 'null');
-    if (o && Array.isArray(o.cues)) S.asrData = { cues: o.cues.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })), model: m, lang: (conf.lang || 'auto') + '>' + conf.out, src: o.src || '', video: S.video };
+    if (o && Array.isArray(o.cues)) return { src: o.src || '', cues: o.cues.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })) };
   } catch (e) {}
-  const part = S.asrData ? null : readPart(m, conf);
-  if (!A.busy) asrStat(S.asrData ? '已有上次的识别结果：' + S.asrData.cues.filter(c => c.style !== '音乐').length + ' 句。可以直接开始生成，或者重新识别。'
+  return null;
+}
+function saveCache(m, conf, src, cues) {
+  try { localStorage.setItem(asrKey(m, conf), JSON.stringify({ when: Date.now(), src: src || '', cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
+}
+const nSay = cues => cues.filter(c => c.style !== '音乐').length;
+function loadAsrCache() {
+  if (!S.video) return;
+  const m = $('#asrModel').value, conf = asrConf(), bc = bconfOf(conf), tr = bc !== conf;
+  const o = readCache(m, conf);
+  S.asrData = o ? { cues: o.cues, model: m, lang: (conf.lang || 'auto') + '>' + conf.out, src: o.src, video: S.video } : null;
+  const base = !S.asrData && tr ? readCache(m, bc) : null;
+  const part = S.asrData || base ? null : readPart(m, bc);
+  if (!A.busy) asrStat(S.asrData ? '已有上次的结果：' + nSay(S.asrData.cues) + ' 句。可以直接开始生成，或者重新' + (tr ? '翻译' : '识别') + '。'
+    : base ? '原文已经识别过了（' + nSay(base.cues) + ' 句），点「翻译」只做翻译，不用重新识别。'
     : part ? '上次识别到第 ' + part.next + ' / ' + part.n + ' 段，点「继续识别」接着来。' : '', S.asrData ? 'ok' : '', null);
 }
 function fillModels() {
@@ -1229,13 +1243,17 @@ function fillModels() {
   if (typeof pref.out === 'string' && [...$('#asrOut').options].some(o => o.value === pref.out)) $('#asrOut').value = pref.out;
 }
 function renderAsr() {
-  const m = MODELS.find(x => x.id === $('#asrModel').value);
+  const m = MODELS.find(x => x.id === $('#asrModel').value), out = $('#asrOut').value;
   if (m) $('#asrNote').textContent = '会用' + (GPU.gpu ? '显卡（WebGPU）' : 'CPU（WASM，会比较慢）') + '运行。第一次要下载约 ' + m.pick(GPU).mb + ' MB 的模型，之后缓存在浏览器里。音频只在本机处理，不会上传。' +
-    ($('#asrOut').value === 'zh' ? '翻译成中文是让 Whisper 直接按中文输出，模型越大越通顺，小模型经常翻得不对。' : $('#asrOut').value === 'en' && m.id === 'turbo' ? 'large-v3-turbo 主要练的是转写，翻译成英文不如 whisper-small。' : '');
-  const b = $('#asrGo');
-  const part = S.video && !A.busy ? readPart($('#asrModel').value, asrConf()) : null;
-  b.textContent = A.busy ? '停止' : part ? '继续识别' : S.asrData ? '重新识别' : '开始识别';
-  b.disabled = !(S.vinfo && S.vinfo.ok);
+    (out === 'orig' ? '' : hasTr()
+      ? '中文 / 英文是先按原文转写，再用 Chrome 自带的翻译逐句翻（日语 → 中文会先翻成英文再翻成中文，所以不会特别地道）。第一次要让 Chrome 下载翻译语言包。识别错的字也会被翻错，想翻得准，转写用大一点的模型。'
+      : out === 'zh' ? '这个浏览器没有内置翻译（需要电脑版 Chrome / Edge 138 以上），翻成中文暂时做不到，请先选「原文」。'
+      : 'Whisper 自带的英文翻译质量一般；换成电脑版 Chrome / Edge 138 以上，可以用更好的翻译。');
+  const b = $('#asrGo'), conf = asrConf(), bc = bconfOf(conf), tr = bc !== conf, mid = $('#asrModel').value;
+  const base = S.video && !A.busy && tr && !S.asrData ? readCache(mid, bc) : null;
+  const part = S.video && !A.busy && !base ? readPart(mid, bc) : null;
+  b.textContent = A.busy ? '停止' : A.needGesture ? '下载翻译包并翻译' : base ? '翻译' : part ? '继续识别' : S.asrData ? (tr ? '重新翻译' : '重新识别') : '开始识别';
+  b.disabled = !(S.vinfo && S.vinfo.ok) || (out === 'zh' && !hasTr());
   $('#asrModel').disabled = A.busy; $('#asrLang').disabled = A.busy; $('#asrOut').disabled = A.busy;
 }
 const median = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
@@ -1249,16 +1267,81 @@ setInterval(() => {
   const s = Math.round((performance.now() - A.curT0) / 1000);
   if (s >= 8) $('#asrStat').textContent = A.stat + ' · 这一段已用 ' + s + ' 秒';
 }, 1000);
+/* ---------- 翻译：Chrome 自带的 Translator ---------- */
+const trPool = new Map();
+function getTr(s, t) {
+  const k = s + '>' + t;
+  if (!trPool.has(k)) {
+    const p = Translator.create({ sourceLanguage: s, targetLanguage: t, monitor(m) { m.addEventListener('downloadprogress', e => { if (A.busy) asrStat('正在下载翻译语言包（' + langName(s) + ' → ' + langName(t) + '）：' + Math.round(e.loaded * 100) + '%', '', e.loaded); }); } });
+    p.catch(() => trPool.delete(k));
+    trPool.set(k, p);
+  }
+  return trPool.get(k);
+}
+// Chrome 只有「英语 ↔ 其他语言」的模型，别的组合要先翻成英语再翻一道
+const trPath = (s, t) => (s === 'en' || t === 'en' ? [[s, t]] : [[s, 'en'], ['en', t]]);
+// 下载语言包必须在用户刚点过按钮的时候开始，所以点「开始」的瞬间就先把能确定的语言包要起来
+function primeTr(s, t) {
+  if (!hasTr() || s === t) return;
+  for (const [a, b] of (s ? trPath(s, t) : (t === 'en' ? [] : [['en', t]]))) getTr(a, b).catch(() => {});
+}
+// 逐句翻译。每句连同前后各一句（隔得不远的话）用「 | 」连起来一起翻，再拆开取中间那句，
+// 这样「大丈夫」这种要看上下文的词不会翻成「安全」；拆不回来就退回单句翻译
+async function ctxTranslate(tr, items, onProg) {
+  const out = new Array(items.length);
+  for (let i = 0; i < items.length; i++) {
+    if (A.cancel) throw new Error('cancel');
+    let lo = i, hi = i;
+    if (i > 0 && items[i].s - items[i - 1].e < 6) lo = i - 1;
+    if (i < items.length - 1 && items[i + 1].s - items[i].e < 6) hi = i + 1;
+    let r = '';
+    if (hi > lo) {
+      const parts = (await tr.translate(items.slice(lo, hi + 1).map(x => x.t).join(' | '))).split(/\s*[|｜]\s*/);
+      if (parts.length === hi - lo + 1) r = (parts[i - lo] || '').trim();
+    }
+    if (!r) r = (await tr.translate(items[i].t)).trim();
+    out[i] = r || items[i].t;
+    if (i % 4 === 0 || i === items.length - 1) onProg(i + 1);
+  }
+  return out;
+}
+// Chrome 翻出来的中文标点常常是半角的
+const zhPunct = t => t.replace(/\.{2,}|。{2,}/g, '…').replace(/([一-鿿…])\s*\?/g, '$1？').replace(/([一-鿿…])\s*!/g, '$1！')
+  .replace(/([一-鿿])\s*,\s*/g, '$1，').replace(/([？！，])\s+(?=[一-鿿])/g, '$1');
+async function translateCues(cues, src, tgt) {
+  const trs = [];
+  try { for (const [a, b] of trPath(src, tgt)) { asrStat('正在准备翻译（' + langName(a) + ' → ' + langName(b) + '）…', '', null); trs.push(await getTr(a, b)); } }
+  catch (e) {
+    if (e && e.name === 'NotAllowedError') throw new Error('needgesture');
+    if (e && e.name === 'NotSupportedError') throw new Error('Chrome 没有「' + langName(src) + ' → ' + langName(tgt) + '」的翻译模型');
+    throw e;
+  }
+  const todo = cues.filter(c => c.style !== '音乐');
+  const items = todo.map(c => ({ t: c.text.replace(/[|｜]/g, ' ').trim(), s: c.start, e: c.end }));
+  for (let k = 0; k < trs.length; k++) {
+    const out = await ctxTranslate(trs[k], items, n => asrStat('正在翻译 ' + n + ' / ' + items.length + (trs.length > 1 ? '（第 ' + (k + 1) + ' 步，共 ' + trs.length + ' 步）' : '') + '…', '', (k + n / items.length) / trs.length));
+    out.forEach((t, i) => { items[i].t = t; });
+  }
+  todo.forEach((c, i) => { c.text = tgt === 'zh' ? zhPunct(items[i].t) : items[i].t; });
+}
 async function runAsr() {
   if (A.busy) { A.cancel = true; asrStat('正在停下…', '', null); return; }
   if (!(S.video && S.vinfo && S.vinfo.ok)) return;
+  const conf = asrConf(), bconf = bconfOf(conf), needTr = bconf !== conf;
+  if (conf.out === 'zh' && !hasTr()) { asrStat('这个浏览器没有内置翻译，没法翻成中文。请先选「原文」，或者换电脑版 Chrome / Edge 138 以上。', 'bad', null); return; }
+  A.needGesture = false;
+  if (needTr) { const c0 = readCache($('#asrModel').value, bconf); primeTr(conf.lang || (c0 && c0.src) || '', conf.out); }
   await GPU.ready;
-  const model = MODELS.find(m => m.id === $('#asrModel').value) || MODELS[MODELS.length - 1], conf = asrConf();
+  const model = MODELS.find(m => m.id === $('#asrModel').value) || MODELS[MODELS.length - 1];
   if (model.gpuOnly && !GPU.gpu) { asrStat('这个模型需要显卡（WebGPU），换一个模型试试', 'bad', null); return; }
   let dev = GPU.gpu ? 'webgpu' : 'wasm';
   A.busy = true; A.cancel = false; A.curT0 = 0; renderAsr(); renderLoad();
   const video = S.video, t0 = performance.now();
+  let cues = null, src = '', skipped = 0, srcLabel = '', stage = 'asr', reused = false;
   try {
+    const base = needTr ? readCache(model.id, bconf) : null;
+    if (base) { cues = base.cues; src = base.src; reused = true; }
+    else {
     asrStat('正在提取音轨…', '', 0);
     const pcm = await extractAudio(video);
     if (A.cancel) throw new Error('cancel');
@@ -1274,12 +1357,12 @@ async function runAsr() {
     if (A.cancel) throw new Error('cancel');
     const pieces = cutPieces(pcm, 16000).filter(p => p.loud > 2e-6);
     // 上次没跑完的话，从停下的那一段接着来
-    let part = readPart(model.id, conf);
+    let part = readPart(model.id, bconf);
     if (part && part.n !== pieces.length) part = null;
     const found = part ? part.found.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })) : [];
     // 音频语言：没指定就自己检测（取开头、中间、后面三段投票，避开只看到 OP 的情况）
-    let src = conf.lang || (part && part.src) || '';
-    if (!src && conf.out !== 'zh' && pieces.length) {
+    src = conf.lang || (part && part.src) || '';
+    if (!src && pieces.length) {
       asrStat('正在检测音频语言…', '', 0);
       const sum = {};
       for (const f of [0.3, 0.55, 0.8]) {
@@ -1290,13 +1373,11 @@ async function runAsr() {
       src = Object.entries(sum).sort((a, b) => b[1] - a[1])[0][0];
       if (A.cancel) throw new Error('cancel');
     }
-    // 输出文字：原文就是转写；英文用 Whisper 自带的翻译；中文是强制按中文输出，相当于让模型顺手翻译
-    const job = conf.out === 'zh' ? { language: 'zh', task: 'transcribe' }
-      : conf.out === 'en' ? (src === 'en' ? { language: 'en', task: 'transcribe' } : { language: src, task: 'translate' })
-      : { language: src, task: 'transcribe' };
-    const srcLabel = src ? '音频是' + langName(src) + '，' : '';
+    // 这一步只做转写（原文）。翻译交给后面的翻译步骤；浏览器没有翻译功能时，英文才让 Whisper 自己翻
+    const job = !needTr && conf.out === 'en' && src !== 'en' ? { language: src, task: 'translate' } : { language: src, task: 'transcribe' };
+    srcLabel = src ? '音频是' + langName(src) + '，' : '';
     const first = part ? part.next : 0, times = [];
-    let skipped = 0, errs = 0;
+    let errs = 0;
     if (part) asrStat('接着上次的进度，从第 ' + (first + 1) + ' / ' + pieces.length + ' 段开始…', '', first / pieces.length);
     for (let i = first; i < pieces.length; i++) {
       if (A.cancel) throw new Error('cancel');
@@ -1320,35 +1401,49 @@ async function runAsr() {
       A.curT0 = 0;
       if (r) found.push(...cleanAsr(r.chunks, p.a / 16000, p.b / 16000)); else skipped++;
       if (errs > 5) throw new Error('出错太多次，先停下了');
-      try { localStorage.setItem(partKey(model.id, conf), JSON.stringify({ n: pieces.length, next: i + 1, src, found: found.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
+      try { localStorage.setItem(partKey(model.id, bconf), JSON.stringify({ n: pieces.length, next: i + 1, src, found: found.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
       const per = times.length ? times.reduce((s, x) => s + x, 0) / times.length / 1000 : 0;
       asrStat(srcLabel + '正在识别 ' + (i + 1) + ' / ' + pieces.length + ' 段 · 已找到 ' + found.length + ' 句' + (per ? ' · 还要约 ' + fmtDur(per * (pieces.length - i - 1)) : ''), '', (i + 1) / pieces.length);
     }
-    const cues = tidyAsr(found);
-    if (job.language === 'zh') await toSimplified(cues);
+    cues = tidyAsr(found);
+    if (job.language === 'zh' && job.task === 'transcribe') await toSimplified(cues);
     if (S.video !== video) return;
-    S.asrData = { cues, model: model.id, lang: (conf.lang || 'auto') + '>' + conf.out, src: src || '', video };
+    saveCache(model.id, bconf, src, cues);
     try {
-      localStorage.setItem(asrKey(model.id, conf), JSON.stringify({ when: Date.now(), src: src || '', cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) }));
-      localStorage.removeItem(partKey(model.id, conf));
+      localStorage.removeItem(partKey(model.id, bconf));
+      // 原文重新识别过了，之前翻出来的结果就作废
+      for (const o of ['zh', 'en']) if (o !== bconf.out) localStorage.removeItem(asrKey(model.id, { lang: conf.lang, out: o }));
     } catch (e) {}
-    asrStat('识别完成：' + srcLabel + cues.filter(c => c.style !== '音乐').length + ' 句，用时 ' + fmtDur((performance.now() - t0) / 1000) + '（' + (dev === 'webgpu' ? '显卡' : 'CPU') + '）' + (skipped ? '，有 ' + skipped + ' 段识别不出来，跳过了' : ''), 'ok', null);
+    }
+    srcLabel = src ? '音频是' + langName(src) + '，' : '';
+    let final = cues;
+    if (needTr && src && src !== conf.out) {
+      stage = 'tr';
+      final = cues.map(c => ({ ...c }));
+      await translateCues(final, src, conf.out);
+      if (S.video !== video) return;
+    }
+    if (needTr) saveCache(model.id, conf, src, final);
+    S.asrData = { cues: final, model: model.id, lang: (conf.lang || 'auto') + '>' + conf.out, src: src || '', video };
+    asrStat((reused ? '翻译完成：' : '识别完成：') + srcLabel + nSay(final) + ' 句' + (final !== cues ? '，已翻成' + langName(conf.out) : '') + '，用时 ' + fmtDur((performance.now() - t0) / 1000) + (reused ? '' : '（' + (dev === 'webgpu' ? '显卡' : 'CPU') + '）') + (skipped ? '，有 ' + skipped + ' 段识别不出来，跳过了' : ''), 'ok', null);
     if (S.source === 'asr') applySource();
   } catch (e) {
     const msg = String((e && e.message) || e);
-    if (msg === 'cancel') asrStat(readPart(model.id, conf) ? '已停止。进度已经保存，再点「继续识别」会接着来。' : '已停止', '', null);
+    if (msg === 'cancel') asrStat(stage === 'tr' ? '已停止。原文已经识别好了，再点「翻译」可以重新翻。' : readPart(model.id, bconf) ? '已停止。进度已经保存，再点「继续识别」会接着来。' : '已停止', '', null);
+    else if (msg === 'needgesture') { A.needGesture = true; asrStat('原文已经识别好了（' + nSay(cues || []) + ' 句）。翻译要先让 Chrome 下载翻译语言包，需要你再点一下右边的按钮。', '', null); }
+    else if (stage === 'tr') asrStat('翻译失败：' + msg + '。原文已经识别好了，可以再点「翻译」重试，或者选「原文」直接用。', 'bad', null);
     else if (window.claude || /fetch|network|import|load script|启动|CORS/i.test(msg)) {
       asrStat('没能下载模型（' + msg + '）。在 Claude 里打开的版本不能下载模型，请用 GitHub Pages 上的版本：', 'bad', null);
       const a = document.createElement('a'); a.href = PAGES_URL; a.textContent = PAGES_URL; a.target = '_blank'; a.rel = 'noopener';
       $('#asrStat').appendChild(a);
-    } else asrStat('识别失败：' + msg + (readPart(model.id, conf) ? '。进度已经保存，可以点「继续识别」。' : ''), 'bad', null);
+    } else asrStat('识别失败：' + msg + (readPart(model.id, bconf) ? '。进度已经保存，可以点「继续识别」。' : ''), 'bad', null);
   } finally { A.busy = false; A.cancel = false; A.curT0 = 0; renderAsr(); renderLoad(); }
 }
 $('#srcg').addEventListener('click', e => { const b = e.target.closest('.src[data-src]'); if (!b || A.busy) return; setSource(b.dataset.src); });
 $('#asrGo').addEventListener('click', runAsr);
 for (const id of ['#asrModel', '#asrLang', '#asrOut']) $(id).addEventListener('change', () => {
   try { localStorage.setItem('tcjz-asr-pref', JSON.stringify({ model: $('#asrModel').value, lang: $('#asrLang').value, out: $('#asrOut').value })); } catch (e) {}
-  loadAsrCache(); if (S.source === 'asr') applySource(); renderAsr();
+  A.needGesture = false; loadAsrCache(); if (S.source === 'asr') applySource(); renderAsr();
 });
 fillModels();
 GPU.ready.then(() => { fillModels(); renderAsr(); if (S.video && S.source === 'asr' && !A.busy) { loadAsrCache(); applySource(); } });
