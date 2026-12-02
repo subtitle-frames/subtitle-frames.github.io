@@ -101,6 +101,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .gloss[hidden]{display:none}
 .asr .prog{border-radius:2px;overflow:hidden}
 .asr .st:empty{display:none}
+#ocrNote{flex:1 1 320px;margin:0}
 .st a{color:var(--acc)}
 .go{display:flex;flex-wrap:wrap;align-items:center;gap:16px}
 .btn.big{height:46px;padding:0 22px;border-radius:10px;font-size:15px}
@@ -246,7 +247,7 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
       <span class="mt">时间轴从哪来</span>
       <div class="srcg" role="group" aria-label="时间轴来源" id="srcg">
         <button type="button" class="src on" data-src="sub" aria-pressed="true"><b>字幕文件</b><span>按 ASS / SRT / VTT 的时间轴，一句一帧。最准，也最快。</span></button>
-        <button type="button" class="src" disabled><b>识别内嵌字幕<em>之后</em></b><span>没有字幕文件时，检测画面底部的字幕什么时候变化。</span></button>
+        <button type="button" class="src" data-src="ocr" aria-pressed="false"><b>识别内嵌字幕</b><span>字幕已经压在画面里时，检测字幕什么时候换句，再认出文字。时间轴最准。</span></button>
         <button type="button" class="src" data-src="asr" aria-pressed="false"><b>语音识别</b><span>没有字幕文件时，用 Whisper 从音轨切出每句话的时间段。</span></button>
       </div>
       <div class="asr" id="asrBox" hidden>
@@ -263,6 +264,14 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
         <p class="fine" id="asrNote"></p>
         <div class="prog" id="asrProg" hidden><i id="asrBar"></i></div>
         <p class="st" id="asrStat"></p>
+      </div>
+      <div class="asr" id="ocrBox" hidden>
+        <div class="asrr">
+          <p class="fine" id="ocrNote">逐帧看画面下方的字幕什么时候出现、换句、消失（精确到 1/12 秒），再用 PaddleOCR 把字认出来。1080p 的一集大约 4–6 分钟。第一次要下载约 21 MB 的识别模型，之后缓存在浏览器里。视频只在本机处理，不会上传。</p>
+          <button type="button" class="btn" id="ocrGo">开始识别</button>
+        </div>
+        <div class="prog" id="ocrProg" hidden><i id="ocrBar"></i></div>
+        <p class="st" id="ocrStat"></p>
       </div>
     </div>
     <div class="go">
@@ -355,7 +364,7 @@ const ICON = {
 };
 
 const S = {
-  videos: [], subs: [], subOpts: [], video: null, sub: null, vinfo: null, subData: null, asrData: null, source: 'sub',
+  videos: [], subs: [], subOpts: [], video: null, sub: null, vinfo: null, subData: null, asrData: null, ocrData: null, source: 'sub',
   cues: [], groups: [], enabled: [], visible: [], pos: 'mid', overlay: false, overlayUser: null, burned: undefined,
   query: '', last: -1, focus: 0, queue: [], sess: 0, fmt: 'png', toFolder: false,
   exporting: false, cancel: false, screen: 'load', url: null
@@ -741,7 +750,7 @@ function setOverlay(on) {
   $('#sw').setAttribute('aria-pressed', S.overlay ? 'true' : 'false');
 }
 function renderSwHint() {
-  $('#swHint').textContent = S.source === 'asr' ? '语音识别的文字不一定准，默认不叠加' : S.burned === undefined ? '正在检测内嵌字幕…' : S.burned === true ? '检测到视频已内嵌字幕' : S.burned === false ? '画面里没检测到字幕' : '不确定画面里有没有字幕';
+  $('#swHint').textContent = S.source === 'asr' ? '语音识别的文字不一定准，默认不叠加' : S.source === 'ocr' ? '字幕本来就在画面里' : S.burned === undefined ? '正在检测内嵌字幕…' : S.burned === true ? '检测到视频已内嵌字幕' : S.burned === false ? '画面里没检测到字幕' : '不确定画面里有没有字幕';
 }
 const overlayDefault = () => (S.overlayUser != null ? S.overlayUser : (S.source === 'sub' && S.burned === false));
 
@@ -750,6 +759,7 @@ function storeKey() {
   if (!S.video) return null;
   const base = 'tcjz1:' + S.video.name + ':' + S.video.size + ':';
   if (S.source === 'asr') return S.asrData ? base + 'asr:' + S.asrData.model + ':' + S.asrData.lang : null;
+  if (S.source === 'ocr') return S.ocrData ? base + 'ocr' : null;
   return S.sub ? base + S.sub.name : null;
 }
 let saveTo;
@@ -788,7 +798,7 @@ async function handleFiles(files) {
     toast(files.some(f => /\.mks$/i.test(f.name)) ? 'MKS 字幕要先提取成 .ass（比如用 mkvextract），再拖进来' : '没找到视频或字幕文件');
     return;
   }
-  if (A.busy) { toast('语音识别还在进行，先停下再换文件'); return; }
+  if (working()) { toast((O.busy ? '字幕识别' : '语音识别') + '还在进行，先停下再换文件'); return; }
   closeTune(); showScreen('load');
   if (subs.length) S.subs = subs.sort(byName);
   if (vids.length) { S.videos = vids.sort(byName); await setVideo(S.videos[0]); }
@@ -797,13 +807,48 @@ async function handleFiles(files) {
 }
 async function setVideo(f) {
   resetCards();
-  S.video = f; S.vinfo = null; S.asrData = null; renderLoad();
+  S.video = f; S.vinfo = null; S.asrData = null; S.ocrData = null; renderLoad();
   const info = await probeVideo(f);
   if (S.video !== f) return;
   S.vinfo = info;
-  S.source = S.subs.length ? 'sub' : 'asr';
-  loadAsrCache(); renderSources();
+  loadAsrCache(); loadOcrCache();
+  S.source = S.subs.length ? 'sub' : S.ocrData && !S.asrData ? 'ocr' : 'asr';
+  S.srcTouched = false;
+  renderSources();
   if (S.subs.length) await pickSub(); else { S.sub = null; S.subData = null; applySource(); }
+  // 没有字幕文件、也还没识别过：先抽几帧看看画面下方有没有压字幕，有的话默认换成「识别内嵌字幕」
+  if (!S.subs.length && !S.asrData && !S.ocrData && info.ok) {
+    let hs = false;
+    try { hs = await probeHardsub(f); } catch (e) {}
+    if (hs && S.video === f && !S.srcTouched && !working() && S.source === 'asr') { setSource('ocr'); ocrStat('画面里好像压着字幕，建议直接识别内嵌字幕（比语音识别准）。', '', null); }
+  }
+}
+// 抽 12 帧，用和扫描线程同样的「白字 + 两侧深色描边」规则数笔画像素
+async function probeHardsub(f) {
+  const dur = S.vinfo.dur, W = 960, bandH = Math.round(S.vinfo.h * 0.3), H = Math.max(8, Math.round(bandH * W / S.vinfo.w)), N = W * H, R = 4;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d', { willReadFrequently: true }), v = pool[2];
+  let hits = 0;
+  await withVideo(v, async () => {
+    for (let k = 0; k < 12; k++) {
+      if (S.video !== f || S.srcTouched) return;
+      await seek(v, dur * (0.08 + 0.84 * k / 11));
+      ctx.drawImage(v, 0, S.vinfo.h - bandH, S.vinfo.w, bandH, 0, 0, W, H);
+      const px = ctx.getImageData(0, 0, W, H).data, wh = new Uint8Array(N), dk = new Uint8Array(N);
+      for (let i = 0, j = 0; i < N; i++, j += 4) {
+        const r = px[j], g = px[j + 1], b = px[j + 2], y = 16 + 0.1826 * r + 0.6142 * g + 0.062 * b, u = -0.1006 * r - 0.3386 * g + 0.4392 * b, vv = 0.4392 * r - 0.3989 * g - 0.0403 * b;
+        wh[i] = y > 190 && Math.abs(u) < 16 && Math.abs(vv) < 16 ? 1 : 0; dk[i] = y < 150 ? 1 : 0;
+      }
+      let cnt = 0;
+      const near = (i, step, n) => { for (let q = 1; q <= R; q++) if (dk[i + step * q]) return true; return false; };
+      for (let y = R; y < H - R; y++) for (let x = R; x < W - R; x++) {
+        const i = y * W + x;
+        if (wh[i] && ((near(i, -1) && near(i, 1)) || (near(i, -W) && near(i, W)))) cnt++;
+      }
+      if (cnt >= 120) hits++;
+    }
+  });
+  return hits >= 4;
 }
 async function pickSub() { const r = rankSubs(); if (r.length) await setSub(r[0]); else { S.subData = null; applySource(); } }
 async function setSub(f) {
@@ -840,6 +885,7 @@ function asrGroups(cues) {
 function applySource() {
   resetCards();
   if (S.source === 'asr') { S.cues = S.asrData ? prepCues(S.asrData.cues) : []; S.groups = asrGroups(S.cues); }
+  else if (S.source === 'ocr') { S.cues = S.ocrData ? prepCues(S.ocrData.cues) : []; S.groups = ocrGroups(S.cues); }
   else { const p = S.subData && S.subData.parsed; S.cues = p ? prepCues(p.cues) : []; S.groups = p ? groupStyles(S.cues, p.styles) : []; }
   const gm = new Map(S.groups.map(g => [g.key, g]));
   for (const c of S.cues) c.group = gm.get(c.gkey);
@@ -851,12 +897,14 @@ function setSource(s) {
   if (S.source === s) return;
   S.source = s; renderSources();
   if (s === 'asr') loadAsrCache();
+  if (s === 'ocr') loadOcrCache();
   applySource();
 }
 function renderSources() {
   for (const b of document.querySelectorAll('#srcg .src[data-src]')) { const on = b.dataset.src === S.source; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
   $('#asrBox').hidden = S.source !== 'asr';
-  renderAsr();
+  $('#ocrBox').hidden = S.source !== 'ocr';
+  renderAsr(); renderOcr();
 }
 function renderLoad() {
   const v = S.video, i = S.vinfo, p = S.subData && S.subData.parsed, sub = S.source === 'sub';
@@ -899,9 +947,9 @@ function renderLoad() {
   }
   $('#sSb').innerHTML = h;
   const on = new Set(S.groups.filter(g => g.on).map(g => g.key));
-  const n = S.cues.filter(c => on.has(c.gkey)).length, ok = !!(i && i.ok && n && !A.busy);
+  const n = S.cues.filter(c => on.has(c.gkey)).length, ok = !!(i && i.ok && n && !working());
   const b = $('#start'); b.disabled = !ok;
-  b.innerHTML = (ok ? '开始生成 ' + n + ' 张缩略图' : !sub && !S.asrData && i && i.ok ? '先完成语音识别' : '开始生成') + ICON.arrow;
+  b.innerHTML = (ok ? '开始生成 ' + n + ' 张缩略图' : S.source === 'asr' && !S.asrData && i && i.ok ? '先完成语音识别' : S.source === 'ocr' && !S.ocrData && i && i.ok ? '先完成字幕识别' : '开始生成') + ICON.arrow;
 }
 function showScreen(name) {
   S.screen = name;
@@ -910,11 +958,14 @@ function showScreen(name) {
   closePop();
 }
 async function enterPick() {
-  if (!(S.vinfo && S.vinfo.ok && S.cues.length) || A.busy) return;
+  if (!(S.vinfo && S.vinfo.ok && S.cues.length) || working()) return;
   showScreen('pick');
   $('#cV').textContent = S.video.name; $('#cV').title = S.video.name;
   $('#cVm').textContent = S.vinfo.w + '×' + S.vinfo.h + ' · ' + fmtDur(S.vinfo.dur);
-  if (S.source === 'asr') {
+  if (S.source === 'ocr') {
+    $('#cSk').textContent = '时间轴'; $('#cS').textContent = '内嵌字幕识别'; $('#cS').title = '';
+    $('#cSm').textContent = 'PaddleOCR · ' + S.cues.filter(c => c.style === '台词').length + ' 句';
+  } else if (S.source === 'asr') {
     $('#cSk').textContent = '时间轴'; $('#cS').textContent = '语音识别'; $('#cS').title = '';
     const outL = (S.asrData.lang || '').split('>')[1];
     const txtL = outL === 'zh' ? '中文' : outL === 'en' ? '英文' : S.asrData.src ? langName(S.asrData.src) : '原文';
@@ -930,6 +981,7 @@ async function enterPick() {
   refresh();
   window.scrollTo(0, 0);
   if (S.burned === undefined && S.source === 'asr') { S.burned = null; renderSwHint(); }
+  if (S.burned === undefined && S.source === 'ocr') { S.burned = true; renderSwHint(); }
   if (S.burned === undefined) {
     const sess = S.sess;
     let b = null;
@@ -1358,7 +1410,7 @@ function renderAsr() {
   const base = S.video && !A.busy && tr && !S.asrData ? readCache(mid, bc) : null;
   const part = S.video && !A.busy && !base ? readPart(mid, bc) : null;
   b.textContent = A.busy ? '停止' : A.needGesture ? '下载翻译包并翻译' : base ? '翻译' : part ? '继续识别' : S.asrData ? (tr ? '重新翻译' : '重新识别') : '开始识别';
-  b.disabled = !(S.vinfo && S.vinfo.ok) || cantOut(conf);
+  b.disabled = !(S.vinfo && S.vinfo.ok) || cantOut(conf) || O.busy;
   $('#asrModel').disabled = A.busy; $('#asrLang').disabled = A.busy; $('#asrOut').disabled = A.busy;
 }
 const median = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
@@ -1505,7 +1557,7 @@ try { $('#mtGloss').value = localStorage.getItem(GLOSS_KEY) || ''; } catch (e) {
 $('#mtGloss').addEventListener('input', () => { try { localStorage.setItem(GLOSS_KEY, $('#mtGloss').value); } catch (e) {} });
 async function runAsr() {
   if (A.busy) { A.cancel = true; asrStat('正在停下…', '', null); return; }
-  if (!(S.video && S.vinfo && S.vinfo.ok)) return;
+  if (!(S.video && S.vinfo && S.vinfo.ok) || O.busy) return;
   const conf = asrConf(), bconf = bconfOf(conf), needTr = bconf !== conf;
   if (cantOut(conf)) { asrStat(conf.out === 'zh' ? '这个浏览器没有内置翻译：翻成中文只能用「日→中翻译模型」，音频语言要选日语或自动检测。或者换电脑版 Chrome / Edge 138 以上。' : '这个浏览器没有内置翻译，翻不成' + langName(conf.out) + '。请先选「原文」，或者换电脑版 Chrome / Edge 138 以上。', 'bad', null); return; }
   A.needGesture = false;
@@ -1622,7 +1674,7 @@ async function runAsr() {
     } else asrStat('识别失败：' + msg + (readPart(model.id, bconf) ? '。进度已经保存，可以点「继续识别」。' : ''), 'bad', null);
   } finally { A.busy = false; A.cancel = false; A.curT0 = 0; renderAsr(); renderLoad(); }
 }
-$('#srcg').addEventListener('click', e => { const b = e.target.closest('.src[data-src]'); if (!b || A.busy) return; setSource(b.dataset.src); });
+$('#srcg').addEventListener('click', e => { const b = e.target.closest('.src[data-src]'); if (!b || working()) return; S.srcTouched = true; setSource(b.dataset.src); });
 $('#asrGo').addEventListener('click', runAsr);
 for (const id of ['#asrModel', '#asrLang', '#asrOut', '#asrEng']) $(id).addEventListener('change', () => {
   try { localStorage.setItem('tcjz-asr-pref', JSON.stringify({ v: 3, model: $('#asrModel').value, lang: $('#asrLang').value, out: $('#asrOut').value, eng: $('#asrEng').value })); } catch (e) {}
@@ -1630,6 +1682,523 @@ for (const id of ['#asrModel', '#asrLang', '#asrOut', '#asrEng']) $(id).addEvent
 });
 fillModels();
 GPU.ready.then(() => { fillModels(); renderAsr(); if (S.video && S.source === 'asr' && !A.busy) { loadAsrCache(); applySource(); } });
+
+/* ---------- 识别内嵌字幕（逐帧检测 + PaddleOCR，在浏览器里跑） ---------- */
+// 画面下方 30% 里找「白字 + 两侧都有深色描边」的笔画像素：字幕出现 / 换句 / 消失时这张笔画图会整体变掉，
+// 背景里大块的亮色区域和线稿不会两侧都有深色，基本进不来。每段字幕稳定后截一张图交给 PaddleOCR 认字。
+const ORT_VER = '1.31.0-dev.20260914-8d85527a0';
+const ORT_DIST = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VER + '/dist/';
+const OCR_MB = 21;
+const OCR_BASE = MT.host + 'ppocrv5-mobile/';
+const SCAN_SRC = `
+let cancel = false;
+const AW = 960, T_PRESENT = 120, T_CHANGE = 0.35, MERGE_GAP = 0.5, R = 4;
+let RATE = 12, MIN_N = 4, G = null;
+const post = (m, t) => self.postMessage(m, t || []);
+self.onmessage = async (e) => {
+  const m = e.data;
+  try {
+    if (m.type === 'cancel') { cancel = true; return; }
+    if (m.type === 'scan') await scanFile(m.file, m.band);
+    else if (m.type === 'start') { RATE = m.rate; MIN_N = Math.max(2, Math.round(RATE / 3)); G = null; post({ type: 'ready' }); }
+    else if (m.type === 'frame') { await feed(m.bitmap, m.t); m.bitmap.close(); post({ type: 'fed' }); }
+    else if (m.type === 'end') { end(); post({ type: 'done' }); }
+  } catch (err) { post({ type: 'error', message: String((err && err.message) || err) }); }
+};
+/* ---- MP4：只读视频轨的样本表，不把整个文件读进内存 ---- */
+const fourcc = (dv, p) => String.fromCharCode(dv.getUint8(p), dv.getUint8(p + 1), dv.getUint8(p + 2), dv.getUint8(p + 3));
+function boxes(dv, s, e) {
+  const out = []; let p = s;
+  while (p + 8 <= e) {
+    let size = dv.getUint32(p), hdr = 8; const t = fourcc(dv, p + 4);
+    if (size === 1) { size = Number(dv.getBigUint64(p + 8)); hdr = 16; } else if (size === 0) size = e - p;
+    if (size < hdr || p + size > e) break;
+    out.push({ t, s: p + hdr, e: p + size }); p += size;
+  }
+  return out;
+}
+const kid = (dv, b, t) => (b ? boxes(dv, b.s, b.e).find(x => x.t === t) : null);
+const readDV = async (file, pos, len) => new DataView(await file.slice(pos, pos + len).arrayBuffer());
+async function findMoov(file) {
+  let pos = 0, moov = null, frag = false;
+  while (pos + 8 <= file.size) {
+    const h = await readDV(file, pos, Math.min(16, file.size - pos));
+    let size = h.getUint32(0); const t = fourcc(h, 4);
+    if (size === 1) size = Number(h.getBigUint64(8)); else if (size === 0) size = file.size - pos;
+    if (size < 8) break;
+    if (t === 'moov') moov = await readDV(file, pos, size);
+    else if (t === 'moof') { frag = true; break; }
+    pos += size;
+  }
+  return frag ? null : moov;
+}
+const hex2 = n => (n < 16 ? '0' : '') + n.toString(16);
+const pad2 = n => (n < 10 ? '0' : '') + n;
+function codecOf(type, d) {
+  if (type === 'avc1' || type === 'avc3') return d && d.length > 3 ? 'avc1.' + hex2(d[1]) + hex2(d[2]) + hex2(d[3]) : null;
+  if ((type === 'hvc1' || type === 'hev1') && d && d.length > 12) {
+    let cf = ((d[2] << 24) | (d[3] << 16) | (d[4] << 8) | d[5]) >>> 0, rev = 0;
+    for (let i = 0; i < 32; i++) { rev = ((rev << 1) | (cf & 1)) >>> 0; cf >>>= 1; }
+    const cons = [d[6], d[7], d[8], d[9], d[10], d[11]]; while (cons.length && !cons[cons.length - 1]) cons.pop();
+    return type + '.' + ['', 'A', 'B', 'C'][d[1] >> 6] + (d[1] & 31) + '.' + rev.toString(16) + '.' + ((d[1] >> 5) & 1 ? 'H' : 'L') + d[12] + cons.map(x => '.' + x.toString(16).toUpperCase()).join('');
+  }
+  if (type === 'av01' && d && d.length > 2) return 'av01.' + (d[1] >> 5) + '.' + pad2(d[1] & 31) + (d[2] >> 7 ? 'H' : 'M') + '.' + ((d[2] >> 6) & 1 ? ((d[2] >> 5) & 1 ? '12' : '10') : '08');
+  if (type === 'vp09' && d && d.length > 6) return 'vp09.' + pad2(d[4]) + '.' + pad2(d[5]) + '.' + pad2(d[6] >> 4);
+  return null;
+}
+function videoTrack(dv) {
+  const root = { s: 8, e: dv.byteLength }, mvhd = kid(dv, root, 'mvhd');
+  const mts = mvhd ? (dv.getUint8(mvhd.s) === 1 ? dv.getUint32(mvhd.s + 20) : dv.getUint32(mvhd.s + 12)) : 1000;
+  for (const trak of boxes(dv, 8, dv.byteLength).filter(b => b.t === 'trak')) {
+    const mdia = kid(dv, trak, 'mdia'), hdlr = kid(dv, mdia, 'hdlr');
+    if (!hdlr || fourcc(dv, hdlr.s + 8) !== 'vide') continue;
+    const mdhd = kid(dv, mdia, 'mdhd'), stbl = kid(dv, kid(dv, mdia, 'minf'), 'stbl'), stsd = kid(dv, stbl, 'stsd');
+    if (!mdhd || !stsd) continue;
+    const ts = dv.getUint8(mdhd.s) === 1 ? dv.getUint32(mdhd.s + 20) : dv.getUint32(mdhd.s + 12);
+    const ent = boxes(dv, stsd.s + 8, stsd.e)[0];
+    if (!ent) continue;
+    const cb = boxes(dv, ent.s + 78, ent.e).find(x => ['avcC', 'hvcC', 'av1C', 'vpcC'].includes(x.t));
+    const desc = cb ? new Uint8Array(dv.buffer, dv.byteOffset + cb.s, cb.e - cb.s).slice() : null;
+    const codec = codecOf(ent.t, desc);
+    const stsz = kid(dv, stbl, 'stsz'), stsc = kid(dv, stbl, 'stsc'), stco = kid(dv, stbl, 'stco') || kid(dv, stbl, 'co64');
+    const stts = kid(dv, stbl, 'stts'), ctts = kid(dv, stbl, 'ctts'), stss = kid(dv, stbl, 'stss');
+    if (!codec || !stsz || !stsc || !stco || !stts) return { codec: null, type: ent.t };
+    const fixed = dv.getUint32(stsz.s + 4), n = dv.getUint32(stsz.s + 8);
+    const size = new Uint32Array(n), off = new Float64Array(n), pts = new Float64Array(n), key = new Uint8Array(n);
+    for (let i = 0; i < n; i++) size[i] = fixed || dv.getUint32(stsz.s + 12 + i * 4);
+    const co64 = stco.t === 'co64', nch = dv.getUint32(stco.s + 4), ne = dv.getUint32(stsc.s + 4), sc = [];
+    for (let i = 0; i < ne; i++) sc.push([dv.getUint32(stsc.s + 8 + i * 12), dv.getUint32(stsc.s + 12 + i * 12)]);
+    for (let c = 0, si = 0, k = 0; c < nch && si < n; c++) {
+      while (k + 1 < sc.length && c + 1 >= sc[k + 1][0]) k++;
+      let o = co64 ? Number(dv.getBigUint64(stco.s + 8 + c * 8)) : dv.getUint32(stco.s + 8 + c * 4);
+      for (let j = 0; j < sc[k][1] && si < n; j++, si++) { off[si] = o; o += size[si]; }
+    }
+    let dts = 0;
+    for (let i = 0, e = 0, left = 0, delta = 0; i < n; i++) {
+      if (!left) { left = dv.getUint32(stts.s + 8 + e * 8); delta = dv.getUint32(stts.s + 12 + e * 8); e++; }
+      pts[i] = dts; dts += delta; left--;
+    }
+    if (ctts) for (let i = 0, e = 0, left = 0, co = 0; i < n; i++) {
+      if (!left) { left = dv.getUint32(ctts.s + 8 + e * 8); co = dv.getInt32(ctts.s + 12 + e * 8); e++; }
+      pts[i] += co; left--;
+    }
+    if (stss) { const m = dv.getUint32(stss.s + 4); for (let i = 0; i < m; i++) { const x = dv.getUint32(stss.s + 8 + i * 4) - 1; if (x < n) key[x] = 1; } } else key.fill(1);
+    // edit list：开头的空白段把画面往后推，media_time 把画面往前拉（和 <video> 的时间对齐）
+    let shift = 0;
+    const elst = kid(dv, kid(dv, trak, 'edts'), 'elst');
+    if (elst) {
+      const v1 = dv.getUint8(elst.s) === 1, cnt = dv.getUint32(elst.s + 4);
+      for (let i = 0, p = elst.s + 8; i < cnt; i++, p += v1 ? 20 : 12) {
+        const dur = v1 ? Number(dv.getBigUint64(p)) : dv.getUint32(p), mt = v1 ? Number(dv.getBigInt64(p + 8)) : dv.getInt32(p + 4);
+        if (mt === -1) shift += dur / mts; else { shift -= mt / ts; break; }
+      }
+    }
+    for (let i = 0; i < n; i++) pts[i] = pts[i] / ts + shift;
+    return { codec, desc: ent.t === 'vp09' ? null : desc, w: dv.getUint16(ent.s + 24), h: dv.getUint16(ent.s + 26), n, off, size, pts, key, dur: dts / ts };
+  }
+  return null;
+}
+async function scanFile(file, band) {
+  const moov = await findMoov(file);
+  const tr = moov ? videoTrack(moov) : null;
+  if (!tr || !tr.codec) { post({ type: 'unsupported', why: tr ? 'codec ' + tr.type : 'container' }); return; }
+  const cfg = { codec: tr.codec, codedWidth: tr.w, codedHeight: tr.h };
+  if (tr.desc) cfg.description = tr.desc;
+  let sup = null;
+  try { sup = await VideoDecoder.isConfigSupported(cfg); } catch (x) {}
+  if (!sup || !sup.supported) { post({ type: 'unsupported', why: 'decoder ' + tr.codec }); return; }
+  RATE = 12; MIN_N = 4; G = null;
+  post({ type: 'meta', dur: tr.dur, n: tr.n, codec: tr.codec });
+  let chain = Promise.resolve(), pending = 0, failed = null, lastK = -1, wake = null;
+  const nudge = () => { if (wake) { const w = wake; wake = null; w(); } };
+  const dec = new VideoDecoder({
+    output: frame => {
+      const t = frame.timestamp / 1e6, k = Math.floor(t * RATE + 1e-6);
+      if (k <= lastK || cancel || failed) { frame.close(); return; }
+      lastK = k; pending++;
+      chain = chain.then(() => feed(frame, t)).catch(x => { failed = failed || x; }).finally(() => { frame.close(); pending--; nudge(); });
+    },
+    error: x => { failed = failed || x; nudge(); }
+  });
+  dec.ondequeue = nudge;
+  dec.configure(cfg);
+  let wPos = -1, wBuf = null, lastP = 0;
+  const WIN = 8 << 20;
+  for (let i = 0; i < tr.n; i++) {
+    if (cancel) break;
+    if (failed) throw failed;
+    const o = tr.off[i], z = tr.size[i];
+    if (!wBuf || o < wPos || o + z > wPos + wBuf.length) { wPos = o; wBuf = new Uint8Array(await file.slice(o, Math.min(file.size, o + Math.max(WIN, z))).arrayBuffer()); }
+    dec.decode(new EncodedVideoChunk({ type: tr.key[i] ? 'key' : 'delta', timestamp: Math.round(tr.pts[i] * 1e6), data: wBuf.subarray(o - wPos, o - wPos + z) }));
+    while ((dec.decodeQueueSize > 12 || pending > 4) && !failed && !cancel) await new Promise(r => { wake = r; setTimeout(nudge, 100); });
+    if (i - lastP >= 96) { lastP = i; post({ type: 'prog', t: tr.pts[i] }); }
+  }
+  if (!cancel && !failed) await dec.flush().catch(x => { failed = failed || x; });
+  await chain;
+  try { dec.close(); } catch (x) {}
+  if (failed && !cancel) throw failed;
+  end();
+  post({ type: 'done' });
+}
+/* ---- 每一帧：笔画图 + 分段 ---- */
+function geo(fw, fh, band) {
+  const bh = Math.max(16, Math.round(fh * band / 2) * 2), W = AW, H = Math.max(8, Math.round(bh * AW / fw)), N = W * H;
+  const cv = new OffscreenCanvas(W, H);
+  return { fw, fh, bh, y0: fh - bh, W, H, N, ctx: cv.getContext('2d', { willReadFrequently: true }),
+    white: new Uint8Array(N), dark: new Uint8Array(N), hl: new Uint8Array(N), hr: new Uint8Array(N), vu: new Uint8Array(N), vd: new Uint8Array(N),
+    prev: null, cur: null, last: null, nextId: 1 };
+}
+let BAND = 0.3;
+function strokeMask(g, px) {
+  const { W, H, N, white, dark, hl, hr, vu, vd } = g;
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    const r = px[j], gg = px[j + 1], b = px[j + 2];
+    const y = 16 + 0.1826 * r + 0.6142 * gg + 0.062 * b, u = -0.1006 * r - 0.3386 * gg + 0.4392 * b, v = 0.4392 * r - 0.3989 * gg - 0.0403 * b;
+    white[i] = y > 190 && u < 16 && u > -16 && v < 16 && v > -16 ? 1 : 0;
+    dark[i] = y < 150 ? 1 : 0;
+  }
+  for (let y = 0; y < H; y++) {
+    const o = y * W;
+    for (let x = 0, d = 99; x < W; x++) { hl[o + x] = d <= R ? 1 : 0; d = dark[o + x] ? 1 : d + 1; }
+    for (let x = W - 1, d = 99; x >= 0; x--) { hr[o + x] = d <= R ? 1 : 0; d = dark[o + x] ? 1 : d + 1; }
+  }
+  for (let x = 0; x < W; x++) {
+    for (let y = 0, d = 99; y < H; y++) { const i = y * W + x; vu[i] = d <= R ? 1 : 0; d = dark[i] ? 1 : d + 1; }
+    for (let y = H - 1, d = 99; y >= 0; y--) { const i = y * W + x; vd[i] = d <= R ? 1 : 0; d = dark[i] ? 1 : d + 1; }
+  }
+  const m = new Uint8Array(N); let cnt = 0;
+  for (let y = R; y < H - R; y++) for (let x = R; x < W - R; x++) {
+    const i = y * W + x;
+    if (white[i] && ((hl[i] && hr[i]) || (vu[i] && vd[i]))) { m[i] = 1; cnt++; }
+  }
+  return { m, cnt };
+}
+// 两张笔画图有多少像素不一样（占两边笔画像素之和的比例）。同一句字幕逐帧几乎一模一样（< 1%），
+// 换了一句会到 60% 以上；不能给像素留容差，1080p 缩小后的笔画很密，留了容差不同的字也会被当成一样
+function diff(g, a, b) {
+  const x = a.m, y = b.m; let n = 0;
+  for (let i = 0; i < g.N; i++) if (x[i] !== y[i]) n++;
+  return n / (a.cnt + b.cnt + 1);
+}
+async function feed(src, t) {
+  const fw = src.displayWidth || src.width, fh = src.displayHeight || src.height;
+  if (!G || G.fw !== fw || G.fh !== fh) G = Object.assign(geo(fw, fh, BAND), G ? { last: G.last, nextId: G.nextId } : {});
+  const g = G;
+  const bm = await createImageBitmap(src, 0, g.y0, fw, g.bh, { resizeWidth: g.W, resizeHeight: g.H, resizeQuality: 'medium' });
+  g.ctx.drawImage(bm, 0, 0); bm.close();
+  const mk = strokeMask(g, g.ctx.getImageData(0, 0, g.W, g.H).data);
+  if (mk.cnt < T_PRESENT) { if (g.cur) closeSeg(g); g.prev = null; return; }
+  if (!g.cur || diff(g, mk, g.prev) > T_CHANGE) { if (g.cur) closeSeg(g); g.cur = { id: g.nextId++, a: t, b: t, n: 1, rep: null, into: 0 }; }
+  else { g.cur.b = t; g.cur.n++; }
+  const c = g.cur;
+  if (c.n === MIN_N) {
+    c.rep = mk;
+    // 和上一段显示的是同一句（中间闪了一下）就接上去，不再截图
+    if (g.last && c.a - g.last.b <= MERGE_GAP && diff(g, mk, g.last.rep) < T_CHANGE) c.into = g.last.id;
+    else { const bitmap = await createImageBitmap(src, 0, g.y0, fw, g.bh); post({ type: 'rep', id: c.id, t, bitmap }, [bitmap]); }
+  }
+  g.prev = mk;
+}
+function closeSeg(g) {
+  const c = g.cur; g.cur = null;
+  if (c.n < MIN_N) return;
+  const e = c.b + 1 / RATE;
+  if (c.into && g.last && g.last.id === c.into) { g.last.b = c.b; post({ type: 'seg', id: g.last.id, s: g.last.a, e }); return; }
+  post({ type: 'seg', id: c.id, s: c.a, e });
+  g.last = c;
+}
+function end() { if (G && G.cur) closeSeg(G); }
+`;
+const OCR_SRC = `import * as ort from '${ORT_DIST}ort.wasm.min.mjs';
+ort.env.wasm.wasmPaths = '${ORT_DIST}';
+try { ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) >> 1)) : 1; } catch (x) {}
+let det = null, rec = null, chars = null;
+const post = m => self.postMessage(m);
+async function fetchBuf(url, onp) {
+  let c = null;
+  try { c = await caches.open('tcjz-models'); const hit = await c.match(url); if (hit) { const b = new Uint8Array(await hit.arrayBuffer()); onp(b.length); return b; } } catch (x) { c = null; }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('模型下载失败（' + r.status + '）');
+  const rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const x = await rd.read(); if (x.done) break; parts.push(x.value); got += x.value.length; onp(x.value.length); }
+  const out = new Uint8Array(got); let p = 0;
+  for (const x of parts) { out.set(x, p); p += x.length; }
+  try { if (c) await c.put(url, new Response(out.slice())); } catch (x) {}
+  return out;
+}
+function rgba(bm, sx, sy, sw, sh, dw, dh) {
+  const c = new OffscreenCanvas(dw, dh), x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(bm, sx, sy, sw, sh, 0, 0, dw, dh);
+  return x.getImageData(0, 0, dw, dh).data;
+}
+// 检测图上的连通块 → 同一行的块合成一个框（保留「…」和词组之间的空格），再外扩一点
+function rowBoxes(prob, nw, nh, w, h) {
+  const lab = new Int32Array(nw * nh), st = new Int32Array(nw * nh), comps = [];
+  for (let i = 0, id = 0; i < nw * nh; i++) {
+    if (lab[i] || prob[i] <= 0.3) continue;
+    id++; let sp = 0; st[sp++] = i; lab[i] = id;
+    let x0 = nw, y0 = nh, x1 = 0, y1 = 0, area = 0, sum = 0;
+    while (sp) {
+      const k = st[--sp], x = k % nw, y = (k - x) / nw;
+      area++; sum += prob[k];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && !lab[k - 1] && prob[k - 1] > 0.3) { lab[k - 1] = id; st[sp++] = k - 1; }
+      if (x < nw - 1 && !lab[k + 1] && prob[k + 1] > 0.3) { lab[k + 1] = id; st[sp++] = k + 1; }
+      if (y > 0 && !lab[k - nw] && prob[k - nw] > 0.3) { lab[k - nw] = id; st[sp++] = k - nw; }
+      if (y < nh - 1 && !lab[k + nw] && prob[k + nw] > 0.3) { lab[k + nw] = id; st[sp++] = k + nw; }
+    }
+    if (area >= 4 && sum / area >= 0.5) comps.push([x0, y0, x1 + 1, y1 + 1]);
+  }
+  const big = comps.filter(c => c[3] - c[1] >= 6).sort((a, b) => (a[1] + a[3]) - (b[1] + b[3]));
+  const rows = [];
+  for (const c of big) {
+    const cy = (c[1] + c[3]) / 2, ch = c[3] - c[1];
+    const r = rows.find(r => Math.abs(cy - r.cy) < 0.6 * Math.max(ch, r.h));
+    if (r) { r.c.push(c); r.h = Math.max(r.h, ch); } else rows.push({ cy, h: ch, c: [c] });
+  }
+  for (const c of comps) {
+    if (c[3] - c[1] >= 6) continue;
+    const cy = (c[1] + c[3]) / 2, r = rows.find(r => cy >= r.cy - 0.7 * r.h && cy <= r.cy + 0.7 * r.h);
+    if (r) r.c.push(c);
+  }
+  // 一行里按「词组之间的空隙」分组：空隙比半个字宽就分开认，再用空格连起来（字幕常用空格断句）；
+  // 外扩时不越过相邻那组的一半，免得把隔壁的字截进来
+  const out = [];
+  rows.sort((a, b) => a.cy - b.cy);
+  for (const r of rows) {
+    const cs = r.c.sort((a, b) => a[0] - b[0]), gs = [];
+    let cur = cs[0].slice();
+    for (const c of cs.slice(1)) {
+      if (c[0] - cur[2] < 0.45 * r.h) cur = [Math.min(cur[0], c[0]), Math.min(cur[1], c[1]), Math.max(cur[2], c[2]), Math.max(cur[3], c[3])];
+      else { gs.push(cur); cur = c.slice(); }
+    }
+    gs.push(cur);
+    gs.forEach((b, k) => {
+      const d = 0.6 * (b[3] - b[1]);
+      const dl = k ? Math.min(d, (b[0] - gs[k - 1][2]) / 2) : d, dr = k < gs.length - 1 ? Math.min(d, (gs[k + 1][0] - b[2]) / 2) : d;
+      out.push([Math.max(0, Math.floor((b[0] - dl) * w / nw)), Math.max(0, Math.floor((b[1] - d) * h / nh)), Math.min(w, Math.ceil((b[2] + dr) * w / nw)), Math.min(h, Math.ceil((b[3] + d) * h / nh))]);
+    });
+  }
+  return out;
+}
+async function recog(bm, b) {
+  const sw = b[2] - b[0], sh = b[3] - b[1];
+  if (sw < 4 || sh < 4) return ['', 0];
+  const nw = Math.max(8, Math.min(3200, Math.round(48 * sw / sh))), N = nw * 48;
+  const px = rgba(bm, b[0], b[1], sw, sh, nw, 48), inp = new Float32Array(3 * N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) { inp[i] = px[j + 2] / 127.5 - 1; inp[N + i] = px[j + 1] / 127.5 - 1; inp[2 * N + i] = px[j] / 127.5 - 1; }
+  const o = (await rec.run({ [rec.inputNames[0]]: new ort.Tensor('float32', inp, [1, 3, 48, nw]) }))[rec.outputNames[0]];
+  const T = o.dims[1], C = o.dims[2], d = o.data;
+  let txt = '', last = 0, ps = 0, n = 0;
+  for (let t = 0; t < T; t++) {
+    let bi = 0, bv = -1;
+    for (let c = 0, k = t * C; c < C; c++, k++) if (d[k] > bv) { bv = d[k]; bi = c; }
+    if (bi !== last && bi !== 0) { txt += chars[bi] || ''; ps += bv; n++; }
+    last = bi;
+  }
+  return [txt, n ? ps / n : 0];
+}
+async function read(bm) {
+  const w = bm.width, h = bm.height, s = 960 / Math.max(w, h);
+  const nw = Math.max(32, Math.round(w * s / 32) * 32), nh = Math.max(32, Math.round(h * s / 32) * 32), N = nw * nh;
+  const px = rgba(bm, 0, 0, w, h, nw, nh), inp = new Float32Array(3 * N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) { inp[i] = (px[j + 2] / 255 - 0.485) / 0.229; inp[N + i] = (px[j + 1] / 255 - 0.456) / 0.224; inp[2 * N + i] = (px[j] / 255 - 0.406) / 0.225; }
+  const prob = (await det.run({ [det.inputNames[0]]: new ort.Tensor('float32', inp, [1, 3, nh, nw]) }))[det.outputNames[0]].data;
+  const bx = rowBoxes(prob, nw, nh, w, h);
+  const parts = [], confs = [], geo = [];
+  for (const b of bx) {
+    const [t, c] = await recog(bm, b);
+    if (t.trim() && c >= 0.5) { parts.push(t.trim()); confs.push(c); geo.push(b); }
+  }
+  return { text: parts.join(' '), conf: confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0, geo, h };
+}
+self.onmessage = async (e) => {
+  const m = e.data;
+  try {
+    if (m.type === 'load') {
+      if (!det) {
+        const prog = n => post({ type: 'dl', n });
+        const [d, r, t] = await Promise.all([fetchBuf(m.base + 'det.onnx', prog), fetchBuf(m.base + 'rec.onnx', prog), fetchBuf(m.base + 'dict.txt', prog)]);
+        const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+        det = await ort.InferenceSession.create(d, opt);
+        rec = await ort.InferenceSession.create(r, opt);
+        chars = [''].concat(new TextDecoder().decode(t).split('\\n'), [' ']);
+      }
+      post({ type: 'loaded' });
+    } else if (m.type === 'ocr') {
+      const r = await read(m.bitmap);
+      m.bitmap.close();
+      post({ type: 'text', id: m.id, run: m.run, text: r.text, conf: r.conf, geo: r.geo, h: r.h });
+    }
+  } catch (err) { post({ type: 'error', id: m.id, run: m.run, message: String((err && err.message) || err) }); }
+};`;
+const O = { busy: false, cancel: false, scan: null, ocr: null, stat: '', run: 0 };
+const working = () => A.busy || O.busy;
+function ocrStat(text, cls, frac) {
+  O.stat = text;
+  const el = $('#ocrStat');
+  el.className = 'st' + (cls ? ' ' + cls : ''); el.textContent = text;
+  $('#ocrProg').hidden = frac == null;
+  if (frac != null) $('#ocrBar').style.width = Math.max(0, Math.min(1, frac)) * 100 + '%';
+}
+const ocrKey = () => 'tcjz-ocr1:' + S.video.name + ':' + S.video.size;
+function loadOcrCache() {
+  if (!S.video) return;
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(ocrKey()) || 'null'); } catch (e) {}
+  S.ocrData = o && Array.isArray(o.cues) ? { cues: o.cues.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })), video: S.video } : null;
+  if (!O.busy) ocrStat(S.ocrData ? '已有上次的结果：' + S.ocrData.cues.filter(c => c.style === '台词').length + ' 句台词。可以直接开始生成，或者重新识别。' : '', S.ocrData ? 'ok' : '', null);
+}
+function renderOcr() {
+  const b = $('#ocrGo');
+  b.textContent = O.busy ? '停止' : S.ocrData ? '重新识别' : '开始识别';
+  b.disabled = A.busy || !(S.vinfo && S.vinfo.ok);
+}
+function ocrGroups(cues) {
+  const m = cues.filter(c => c.style !== '台词').length, v = cues.length - m, groups = [];
+  if (v) groups.push({ key: 'd:台词', label: '台词', names: ['画面下方识别出的台词'], count: v, on: true, dialog: true });
+  if (m) groups.push({ key: 'p:其他', label: '其他字幕', names: ['位置或大小和台词不一样的字（OP / ED 歌词、标题、制作人员表）'], count: m, on: false, dialog: false });
+  for (const c of cues) c.gkey = c.style === '台词' ? 'd:台词' : 'p:其他';
+  return groups;
+}
+function editSim(a, b) {
+  if (!a.length && !b.length) return 1;
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0]; dp[0] = i;
+    for (let j = 1; j <= b.length; j++) { const cur = dp[j]; dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  }
+  return 1 - dp[b.length] / Math.max(a.length, b.length);
+}
+// 识别结果整理：去掉没认出字的段（背景误检），相邻同一句合并，繁体错字转简体，按位置和字高分出台词 / 其他
+async function ocrTidy(segs) {
+  const key = t => t.replace(/[\s·・•…。.,，、!！?？「」『』"“”]/g, '');
+  const list = segs.filter(x => x.text && key(x.text)).sort((a, b) => a.s - b.s);
+  const out = [];
+  for (const x of list) {
+    const p = out[out.length - 1];
+    if (p && x.s - p.e <= 0.6 && editSim(key(p.text), key(x.text)) >= 0.8) { p.e = Math.max(p.e, x.e); if (x.conf > p.conf) Object.assign(p, { text: x.text, conf: x.conf, geo: x.geo, h: x.h }); continue; }
+    out.push(Object.assign({}, x));
+  }
+  // 省略号常被认成几个点或一个圆点
+  for (const x of out) x.text = x.text.replace(/([\u4e00-\u9fff])\s+[0oO○]{2,}$/, '$1…').replace(/\.{2,}|。{2,}|·{2,}/g, '…').replace(/\s*[·・•.]+$/, '…').replace(/…+/g, '…').replace(/\s+/g, ' ').trim();
+  try {
+    const { Converter } = await import(T2CN_URL);
+    const cv = Converter({ from: 'tw', to: 'cn' });
+    const changed = out.filter(x => cv(x.text) !== x.text).length;
+    if (changed < out.length * 0.3) for (const x of out) x.text = cv(x.text);
+  } catch (e) {}
+  // 台词的位置和字高：取出现最多的那一档
+  const meta = out.map(x => { const g = x.geo || []; if (!g.length) return null; const hs = g.map(b => b[3] - b[1]).sort((a, b) => a - b); return { bot: Math.max(...g.map(b => b[3])), lh: hs[Math.floor(hs.length / 2)] }; });
+  const vals = meta.filter(Boolean);
+  let best = null, bestN = 0;
+  for (const a of vals) {
+    const n = vals.filter(b => Math.abs(b.bot - a.bot) <= 0.35 * a.lh && Math.abs(b.lh - a.lh) <= 0.2 * a.lh).length;
+    if (n > bestN) { bestN = n; best = a; }
+  }
+  return out.map((x, i) => {
+    const m = meta[i], dialog = !best || (m && Math.abs(m.bot - best.bot) <= 0.35 * best.lh && Math.abs(m.lh - best.lh) <= 0.25 * best.lh);
+    return { start: x.s, end: x.e, text: x.text, style: dialog ? '台词' : '其他', fx: false };
+  });
+}
+function workerOf(src) { return new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' }); }
+async function runOcr() {
+  if (O.busy) { O.cancel = true; if (O.scan) O.scan.postMessage({ type: 'cancel' }); ocrStat('正在停下…', '', null); return; }
+  if (!(S.video && S.vinfo && S.vinfo.ok) || A.busy) return;
+  const video = S.video, dur = S.vinfo.dur || 1, t0 = performance.now();
+  O.busy = true; O.cancel = false; renderOcr(); renderLoad();
+  const run = ++O.run;
+  const segs = new Map(), texts = new Map();
+  let reps = 0, read = 0, scanT = 0, scanDone = false, loaded = false, dlBytes = 0, fail = null, mode = 'webcodecs';
+  const status = () => {
+    if (!loaded) return;
+    const nText = [...texts.values()].filter(x => x.text).length;
+    const f = scanDone ? 0.9 + 0.1 * (read / Math.max(1, reps)) : Math.min(0.9, scanT / dur * 0.9);
+    ocrStat((scanDone ? '画面已经看完，正在认字 ' + read + ' / ' + reps : '正在逐帧看字幕 ' + Math.round(Math.min(1, scanT / dur) * 100) + '%（' + fmtDur(scanT) + ' / ' + fmtDur(dur) + '）') + ' · 已认出 ' + nText + ' 句' + (mode === 'seek' ? ' · 兼容模式' : ''), '', f);
+  };
+  let ocrW = null, scanW = null;
+  try {
+    ocrW = O.ocr = O.ocr || workerOf(OCR_SRC);
+    scanW = O.scan = workerOf(SCAN_SRC);
+    const ocrDone = new Map();
+    let ocrErr = null;
+    ocrW.onmessage = e => {
+      const m = e.data;
+      if (m.type === 'dl') { dlBytes += m.n; if (!loaded) ocrStat('正在下载识别模型 ' + Math.round(Math.min(1, dlBytes / (OCR_MB * 1048576)) * 100) + '%（' + Math.round(dlBytes / 1048576) + ' / ' + OCR_MB + ' MB）…', '', Math.min(0.99, dlBytes / (OCR_MB * 1048576)) * 0.05); return; }
+      if (m.type === 'loaded') { loaded = true; ocrDone.get('load')(); return; }
+      if (m.run !== run && (m.type === 'text' || (m.type === 'error' && m.id != null))) return;
+      if (m.type === 'text') { texts.set(m.id, m); read++; status(); return; }
+      if (m.type === 'error') { if (m.id == null && ocrDone.has('load')) ocrDone.get('loadErr')(new Error(m.message)); else { texts.set(m.id, { text: '' }); read++; ocrErr = m.message; } }
+    };
+    ocrW.onerror = e => { e.preventDefault(); fail = new Error('识别线程没能启动：' + (e.message || '脚本下载失败')); if (ocrDone.has('loadErr')) ocrDone.get('loadErr')(fail); };
+    ocrStat('正在准备识别模型…', '', 0);
+    await new Promise((res, rej) => { ocrDone.set('load', res); ocrDone.set('loadErr', rej); ocrW.postMessage({ type: 'load', base: OCR_BASE }); });
+    if (O.cancel) throw new Error('cancel');
+    status();
+    // 扫描线程：MP4 直接用 WebCodecs 解码；其他格式退回到一帧一帧地跳（慢一些，时间精度 1/4 秒）
+    await new Promise((res, rej) => {
+      let waitFed = null;
+      scanW.onmessage = e => {
+        const m = e.data;
+        if (m.type === 'meta') { mode = 'webcodecs'; status(); }
+        else if (m.type === 'prog') { scanT = m.t; status(); }
+        else if (m.type === 'seg') { const s = segs.get(m.id) || {}; s.s = m.s; s.e = m.e; segs.set(m.id, s); }
+        else if (m.type === 'rep') { reps++; ocrW.postMessage({ type: 'ocr', id: m.id, run, bitmap: m.bitmap }, [m.bitmap]); }
+        else if (m.type === 'fed' || m.type === 'ready') { if (waitFed) { const w = waitFed; waitFed = null; w(); } }
+        else if (m.type === 'done') { scanDone = true; res(); }
+        else if (m.type === 'error') rej(new Error(m.message));
+        else if (m.type === 'unsupported') {
+          mode = 'seek';
+          (async () => {
+            const v = pool[3], rate = 4;
+            const send = (msg, tr) => new Promise(r => { waitFed = r; scanW.postMessage(msg, tr || []); });
+            await send({ type: 'start', rate });
+            await withVideo(v, async () => {
+              for (let t = 0.5 / rate; t < dur; t += 1 / rate) {
+                if (O.cancel) break;
+                await seek(v, t);
+                const bm = await createImageBitmap(v);
+                await send({ type: 'frame', t: snap(t), bitmap: bm }, [bm]);
+                scanT = t; if (Math.round(t * rate) % 8 === 0) status();
+              }
+            });
+            scanW.postMessage({ type: 'end' });
+          })().catch(rej);
+        }
+      };
+      scanW.onerror = e => { e.preventDefault(); rej(new Error('扫描线程出错：' + (e.message || ''))); };
+      scanW.postMessage({ type: 'scan', file: video, band: 0.3 });
+    });
+    if (O.cancel) throw new Error('cancel');
+    // 等最后几张图认完
+    while (read < reps && !O.cancel && !fail) { status(); await new Promise(r => setTimeout(r, 200)); }
+    if (O.cancel) throw new Error('cancel');
+    if (fail) throw fail;
+    const all = [...segs.entries()].map(([id, s]) => Object.assign({ s: s.s, e: s.e }, texts.get(id) || {})).filter(x => x.s != null);
+    O.last = all;
+    const cues = await ocrTidy(all);
+    if (S.video !== video) return;
+    if (!cues.length) throw new Error(ocrErr ? '认字出错：' + ocrErr : '画面下方没找到字幕。这个视频可能没有内嵌字幕，或者字幕不是白字深色描边的样式');
+    try { localStorage.setItem(ocrKey(), JSON.stringify({ when: Date.now(), cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
+    S.ocrData = { cues, video };
+    const nd = cues.filter(c => c.style === '台词').length;
+    ocrStat('识别完成：' + nd + ' 句台词' + (cues.length > nd ? '，另有 ' + (cues.length - nd) + ' 句其他字幕（OP / ED 歌词、标题等，默认不显示）' : '') + '，用时 ' + fmtDur((performance.now() - t0) / 1000) + (mode === 'seek' ? '（兼容模式）' : ''), 'ok', null);
+    if (S.source === 'ocr') applySource();
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    if (msg === 'cancel') ocrStat('已停止', '', null);
+    else if (window.claude || /fetch|network|import|load script|启动|下载/i.test(msg)) {
+      ocrStat('没能下载识别模型（' + msg + '）。在 Claude 里打开的版本不能下载模型，请用 GitHub Pages 上的版本：', 'bad', null);
+      const a = document.createElement('a'); a.href = PAGES_URL; a.textContent = PAGES_URL; a.target = '_blank'; a.rel = 'noopener';
+      $('#ocrStat').appendChild(a);
+    } else ocrStat('识别失败：' + msg, 'bad', null);
+  } finally {
+    if (scanW) { try { scanW.terminate(); } catch (x) {} }
+    O.scan = null; O.busy = false; O.cancel = false;
+    renderOcr(); renderLoad();
+  }
+}
+$('#ocrGo').addEventListener('click', runOcr);
 
 /* ---------- 网格交互 ---------- */
 function gridCols() { return getComputedStyle($('#grid')).gridTemplateColumns.split(' ').filter(Boolean).length || 1; }
