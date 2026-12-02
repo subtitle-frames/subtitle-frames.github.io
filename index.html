@@ -131,7 +131,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .body{flex:1;padding:16px 28px 24px;display:flex;flex-direction:column;gap:14px}
 .info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
 .info .mono{font-size:12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--cw,340px),100%),1fr));gap:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--cw,280px),100%),1fr));gap:16px}
 .card{position:relative}
 .grid{-webkit-user-select:none;user-select:none}
 .th img{-webkit-user-drag:none}
@@ -289,7 +289,7 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
       <div class="seg" id="seg"><button type="button" data-p="start" aria-pressed="false">起点</button><button type="button" data-p="mid" aria-pressed="true">中间</button><button type="button" data-p="end" aria-pressed="false">末尾</button></div>
     </div>
     <div class="grp zg" role="group" aria-label="缩略图大小"><span class="lb">大小</span>
-      <label class="zoom" title="缩略图大小（快捷键 + / −）"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1" y="1" width="4" height="4" rx=".8"/><rect x="7" y="1" width="4" height="4" rx=".8"/><rect x="1" y="7" width="4" height="4" rx=".8"/><rect x="7" y="7" width="4" height="4" rx=".8"/></svg><input type="range" id="zoom" min="160" max="640" step="20" value="340" aria-label="缩略图大小"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="11" height="9" rx="1.2"/></svg></label>
+      <label class="zoom" title="缩略图大小（快捷键 + / −）"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1" y="1" width="4" height="4" rx=".8"/><rect x="7" y="1" width="4" height="4" rx=".8"/><rect x="1" y="7" width="4" height="4" rx=".8"/><rect x="7" y="7" width="4" height="4" rx=".8"/></svg><input type="range" id="zoom" min="120" max="640" step="20" value="280" aria-label="缩略图大小"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="11" height="9" rx="1.2"/></svg></label>
     </div>
     <div class="grp ovg"><span>叠加字幕</span><button type="button" class="sw" id="sw" aria-pressed="false" aria-label="叠加字幕"><i></i></button><span class="lb" id="swHint"></span></div>
   </div>
@@ -2830,13 +2830,13 @@ function setZoom(px, save) {
   for (const c of cards) { const r = c.getBoundingClientRect(); if (r.bottom > 120) { anchor = c; top0 = r.top; break; } }
   z.value = px;
   g.style.setProperty('--cw', px + 'px');
-  g.style.setProperty('--tfs', (px >= 480 ? 16 : px >= 300 ? 14 : 13) + 'px');
-  g.style.setProperty('--mfs', (px >= 480 ? 14 : px >= 300 ? 13 : 12) + 'px');
+  g.style.setProperty('--tfs', (px >= 480 ? 16 : px >= 300 ? 14 : px >= 200 ? 13 : 12) + 'px');
+  g.style.setProperty('--mfs', (px >= 480 ? 14 : px >= 300 ? 13 : px >= 200 ? 12 : 11) + 'px');
   if (anchor && S.screen === 'pick') window.scrollBy(0, anchor.getBoundingClientRect().top - top0);
   if (save) { try { localStorage.setItem('tcjz-zoom', String(px)); } catch (e) {} }
 }
 $('#zoom').addEventListener('input', () => setZoom(+$('#zoom').value, true));
-{ let z = 340; try { const v = +localStorage.getItem('tcjz-zoom'); if (v >= 160 && v <= 640) z = v; } catch (e) {} setZoom(z, false); }
+{ let z = 280; try { const v = +localStorage.getItem('tcjz-zoom'); if (v >= 120 && v <= 640) z = v; } catch (e) {} setZoom(z, false); }
 
 getDl();
 renderLoad();
