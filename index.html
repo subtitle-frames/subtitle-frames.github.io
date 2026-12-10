@@ -85,6 +85,16 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700}
 .hint .lnk{padding:0}
 .srcs{display:flex;flex-direction:column;gap:12px}
 .srcg{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.src[hidden]{display:none}
+.ocrq{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.ocrq ol{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:6px}
+.oq{position:relative;width:100%;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;background:var(--card);border:1px solid var(--line);text-align:left;overflow:hidden;font-size:12px}
+.oq:hover{border-color:var(--line2)}
+.oq.cur{border-color:var(--acc);background:var(--sel)}
+.oq .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.oq .os{flex:none;display:flex;align-items:center;gap:4px;color:var(--mute);font-family:var(--mono)}
+.oq .os.ok{color:var(--ok)}.oq .os.bad{color:var(--warn)}.oq .os.dim{color:var(--dim)}
+.oq i{position:absolute;left:0;bottom:0;height:2px;background:var(--acc)}
 .src{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 16px;border-radius:10px;text-align:left;background:var(--card);border:2px solid var(--line)}
 .src.on{background:var(--sel);border-color:var(--acc)}
 .src:disabled{background:var(--bar);border-color:var(--card2);opacity:.7}
@@ -241,13 +251,13 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
           <div class="si"><span class="mt">字幕</span><div class="si" id="sSb"></div></div>
         </div>
       </div>
-      <p class="hint">也可以把整个文件夹拖进来：按集数（比如 <span class="mono">[14]</span>）自动给视频配上对应的字幕。<button type="button" class="lnk" id="bFiles">选文件</button> · <button type="button" class="lnk" id="bDir">选文件夹</button></p>
+      <p class="hint">也可以把整个文件夹拖进来：按集数（比如 <span class="mono">[14]</span>）自动给视频配上对应的字幕；没有字幕文件的集，会自动识别画面里压着的字幕。<button type="button" class="lnk" id="bFiles">选文件</button> · <button type="button" class="lnk" id="bDir">选文件夹</button></p>
     </div>
     <div class="srcs">
       <span class="mt">时间轴从哪来</span>
       <div class="srcg" role="group" aria-label="时间轴来源" id="srcg">
         <button type="button" class="src on" data-src="sub" aria-pressed="true"><b>字幕文件</b><span>按 ASS / SRT / VTT 的时间轴，一句一帧。最准，也最快。</span></button>
-        <button type="button" class="src" data-src="ocr" aria-pressed="false"><b>识别内嵌字幕</b><span>字幕已经压在画面里时，检测字幕什么时候换句，再认出文字。时间轴最准。</span></button>
+        <button type="button" class="src" data-src="ocr" aria-pressed="false"><b>识别内嵌字幕</b><span>没有字幕文件时用这个：找出画面里压着的字幕，检测什么时候换句，再认出文字。</span></button>
         <button type="button" class="src" data-src="asr" aria-pressed="false"><b>语音识别</b><span>没有字幕文件时，用 Whisper 从音轨切出每句话的时间段。</span></button>
       </div>
       <div class="asr" id="asrBox" hidden>
@@ -267,12 +277,13 @@ kbd{font-family:var(--mono);padding:2px 6px;border-radius:4px;background:var(--l
       </div>
       <div class="asr" id="ocrBox" hidden>
         <div class="asrr">
-          <p class="fine" id="ocrNote">用 PaddleOCR 的文字检测模型找出画面里的字，逐帧跟踪每一句什么时候出现和消失（精确到 1/12 秒），再把字认出来。不挑字幕的颜色、样式和位置。1080p 的一集大约 5–8 分钟（看电脑快慢）。第一次要下载约 21 MB 的识别模型，之后缓存在浏览器里。视频只在本机处理，不会上传。</p>
+          <p class="fine" id="ocrNote">用 PaddleOCR 的文字检测模型找出画面里的字，逐帧跟踪每一句什么时候出现和消失（精确到 1/12 秒），再把字认出来。不挑字幕的颜色、样式和位置。1080p 的一集大约 5–8 分钟（看电脑快慢）。一次拖进多集或整个文件夹时，没有字幕文件的每一集都会自动排队识别，几集同时跑；识别好的可以先去挑图。第一次要下载约 21 MB 的识别模型，之后缓存在浏览器里。视频只在本机处理，不会上传。</p>
           <button type="button" class="btn" id="ocrGo">开始识别</button>
         </div>
         <div class="prog" id="ocrProg" hidden><i id="ocrBar"></i></div>
         <p class="st" id="ocrStat"></p>
       </div>
+      <div class="ocrq" id="ocrQ" hidden><span class="mt" id="ocrQh"></span><ol id="ocrQl"></ol></div>
     </div>
     <div class="go">
       <button type="button" class="btn pri big" id="start" disabled>开始生成</button>
@@ -798,10 +809,11 @@ async function handleFiles(files) {
     toast(files.some(f => /\.mks$/i.test(f.name)) ? 'MKS 字幕要先提取成 .ass（比如用 mkvextract），再拖进来' : '没找到视频或字幕文件');
     return;
   }
-  if (working()) { toast((O.busy ? '字幕识别' : '语音识别') + '还在进行，先停下再换文件'); return; }
+  if (A.busy || O.busy) { toast((O.busy ? '内嵌字幕识别' : '语音识别') + '还在进行，先停下再换文件'); return; }
   closeTune(); showScreen('load');
   if (subs.length) S.subs = subs.sort(byName);
-  if (vids.length) { S.videos = vids.sort(byName); await setVideo(S.videos[0]); }
+  // 没有对应字幕文件的视频：载入后马上开始识别内嵌字幕，所有视频排队一起跑（已经识别过的直接用上次的结果）
+  if (vids.length) { S.videos = vids.sort(byName); Q.jobs = []; await setVideo(S.videos[0]); ocrEnqueue(S.videos.filter(f => !hasSubFor(f)), false); }
   else if (S.video) { S.source = 'sub'; renderSources(); await pickSub(); }
   else await setSub(S.subs[0]);
 }
@@ -812,40 +824,18 @@ async function setVideo(f) {
   if (S.video !== f) return;
   S.vinfo = info;
   loadAsrCache(); loadOcrCache();
-  S.source = S.subs.length ? 'sub' : S.ocrData && !S.asrData ? 'ocr' : 'asr';
+  // 有这一集的字幕文件就用字幕文件，没有就识别内嵌字幕（语音识别默认不显示，网址加 ?asr 才有）
+  S.source = hasSubFor(f) ? 'sub' : SHOW_ASR && S.asrData && !S.ocrData ? 'asr' : 'ocr';
   S.srcTouched = false;
   renderSources();
-  if (S.subs.length) await pickSub(); else { S.sub = null; S.subData = null; applySource(); }
-  // 没有字幕文件、也还没识别过：先抽几帧看看画面下方有没有压字幕，有的话默认换成「识别内嵌字幕」
-  if (!S.subs.length && !S.asrData && !S.ocrData && info.ok) {
-    let hs = false;
-    try { hs = await probeHardsub(f); } catch (e) {}
-    if (hs && S.video === f && !S.srcTouched && !working() && S.source === 'asr') { setSource('ocr'); ocrStat('画面里好像压着字幕，建议直接识别内嵌字幕（比语音识别准）。', '', null); }
-  }
+  if (S.subs.length) await pickSub(); else { S.sub = null; S.subData = null; }
+  if (S.source !== 'sub') applySource();
 }
-// 抽 10 帧，用文字检测模型看画面里有没有文字行（单独开一个线程，用完就关）
-async function probeHardsub(f) {
-  const w = workerOf(SUB_SRC);
-  const call = (msg, tr, want) => new Promise((res, rej) => {
-    const to = setTimeout(() => rej(new Error('timeout')), 90000);
-    w.onmessage = e => { const m = e.data; if (m.type === want) { clearTimeout(to); res(m); } else if (m.type === 'error') { clearTimeout(to); rej(new Error(m.message)); } };
-    w.onerror = e => { e.preventDefault(); clearTimeout(to); rej(new Error('worker')); };
-    w.postMessage(msg, tr || []);
-  });
-  try {
-    await call({ type: 'load', base: OCR_BASE }, null, 'loaded');
-    const dur = S.vinfo.dur, v = pool[2];
-    let hits = 0;
-    await withVideo(v, async () => {
-      for (let k = 0; k < 10; k++) {
-        if (S.video !== f || S.srcTouched || O.busy) return;
-        await seek(v, dur * (0.1 + 0.8 * k / 9));
-        const bm = await createImageBitmap(v);
-        if ((await call({ type: 'probe', bitmap: bm }, [bm], 'probed')).n > 0) hits++;
-      }
-    });
-    return hits >= 4;
-  } finally { w.terminate(); }
+// 字幕文件里有没有这个视频的：视频或字幕名字里没有集数时算有；都有集数时要对得上
+function hasSubFor(f) {
+  if (!S.subs.length) return false;
+  const e = epOf(f.name);
+  return e == null || S.subs.some(x => { const k = epOf(x.name); return k == null || k === e; });
 }
 async function pickSub() { const r = rankSubs(); if (r.length) await setSub(r[0]); else { S.subData = null; applySource(); } }
 async function setSub(f) {
@@ -925,7 +915,7 @@ function renderLoad() {
   }
   $('#sVb').innerHTML = h;
   $('#sS').classList.toggle('empty', !S.sub);
-  if (!S.sub) h = '<span class="nm dim">还没有字幕</span><span class="mt">ASS / SSA / SRT / VTT 都行。没有字幕文件的话，用下面的语音识别。</span>';
+  if (!S.sub) h = '<span class="nm dim">还没有字幕</span><span class="mt">ASS / SSA / SRT / VTT 都行。没有字幕文件的话，会自动识别画面里压着的字幕。</span>';
   else {
     h = '<span class="nm">' + esc(S.sub.name) + '</span>';
     if (p) {
@@ -938,7 +928,7 @@ function renderLoad() {
         if (late) h += '<span class="st bad">有 ' + late + ' 句台词在视频结束之后，字幕和视频可能不是同一集</span>';
         const ve = v ? epOf(v.name) : null, se = epOf(S.sub.name);
         if (ve != null && se != null && ve !== se) h += '<span class="st bad">集数对不上：视频是第 ' + ve + ' 集，字幕是第 ' + se + ' 集</span>';
-      } else h += '<span class="mt">现在用的是语音识别，这个字幕先不用</span>';
+      } else h += '<span class="mt">' + (S.source === 'asr' ? '现在用的是语音识别，这个字幕先不用' : v && !hasSubFor(v) ? '没有这一集的字幕文件，用的是内嵌字幕识别' : '现在用的是内嵌字幕识别，这个字幕先不用') + '</span>';
     }
     if (S.subs.length > 1) { S.subOpts = rankSubs(); h += '<select id="sSel" aria-label="换一个字幕">' + S.subOpts.map((f, k) => '<option value="' + k + '"' + (f === S.sub ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('') + '</select>'; }
   }
@@ -1705,9 +1695,9 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.type === 'cancel') { cancel = true; return; }
-    if (m.type === 'load') { await load(m.base); post({ type: 'loaded' }); }
-    else if (m.type === 'scan') await scanFile(m.file);
-    else if (m.type === 'start') { RATE = m.rate; DETN = 1; RING = 2; G = null; post({ type: 'ready' }); }
+    if (m.type === 'load') { await load(m.base, m.threads); post({ type: 'loaded' }); }
+    else if (m.type === 'scan') { cancel = false; await scanFile(m.file); }
+    else if (m.type === 'start') { cancel = false; RATE = m.rate; DETN = 1; RING = 2; G = null; post({ type: 'ready' }); }
     else if (m.type === 'frame') { await step(m.bitmap, m.t); m.bitmap.close(); post({ type: 'fed' }); }
     else if (m.type === 'end') { await finishAll(); post({ type: 'done' }); }
     else if (m.type === 'probe') { const n = await probe(m.bitmap); m.bitmap.close(); post({ type: 'probed', n }); }
@@ -1725,8 +1715,9 @@ async function fetchBuf(url) {
   try { if (c) await c.put(url, new Response(out.slice())); } catch (x) {}
   return out;
 }
-async function load(base) {
+async function load(base, threads) {
   if (det) return;
+  if (threads) try { ort.env.wasm.numThreads = threads; } catch (x) {}
   const [d, r, t] = await Promise.all([fetchBuf(base + 'det.onnx'), fetchBuf(base + 'rec.onnx'), fetchBuf(base + 'dict.txt')]);
   const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
   det = await ort.InferenceSession.create(d, opt);
@@ -2124,8 +2115,16 @@ async function recog(bm) {
 }
 async function probe(bm) { G = null; const g = await prep(bm); G = null; return (await detect(g)).length; }
 `;
-const O = { busy: false, cancel: false, w: null, stat: '', run: 0 };
-const working = () => A.busy || O.busy;
+// 识别任务队列：每个没有字幕文件的视频一个任务。同时跑 Q.k 个，每个占一个识别线程（模型各自加载一次，之后一直留着）。
+// 解码、缩图这些步骤是单线程的，所以同时跑几集比一集一集跑快得多。16 核实测（1080p 一集）：
+// 一次一集 5:14；两集一起 6:45；三集一起 7:40（平均每集 2:33）；四集一起每集 2:15，提升不多，还更占内存
+const SHOW_ASR = /[?&]asr\b/.test(location.search);
+const HW = navigator.hardwareConcurrency || 4, MEM = navigator.deviceMemory || 8;
+const Q = { jobs: [], slots: [], running: 0, dl: 0, k: Math.max(1, Math.min(4, +(location.search.match(/[?&]ocrk=(\d+)/) || [])[1] || Math.min(HW >= 16 ? 3 : HW >= 8 ? 2 : 1, MEM >= 8 ? 3 : MEM >= 4 ? 2 : 1))), tick: 0 };
+Q.threads = Math.max(1, Math.min(8, Math.floor((HW - 2) / Q.k)));
+const O = { busy: false, stat: '', last: null, perf: null };
+const working = () => A.busy;
+const jobOf = f => Q.jobs.find(j => j.file === f);
 function ocrStat(text, cls, frac) {
   O.stat = text;
   const el = $('#ocrStat');
@@ -2133,19 +2132,82 @@ function ocrStat(text, cls, frac) {
   $('#ocrProg').hidden = frac == null;
   if (frac != null) $('#ocrBar').style.width = Math.max(0, Math.min(1, frac)) * 100 + '%';
 }
-const ocrKey = () => 'tcjz-ocr2:' + S.video.name + ':' + S.video.size;
+const ocrKeyOf = f => 'tcjz-ocr2:' + f.name + ':' + f.size;
+const ocrKey = () => ocrKeyOf(S.video);
+function readOcrCache(f) {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(ocrKeyOf(f)) || 'null'); } catch (e) {}
+  return o && Array.isArray(o.cues) ? o.cues.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })) : null;
+}
+// 存结果；浏览器存储满了就先删掉最早识别的几集
+function saveOcrCache(f, cues) {
+  const v = JSON.stringify({ when: Date.now(), cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) });
+  for (let i = 0; i < 20; i++) {
+    try { localStorage.setItem(ocrKeyOf(f), v); return; } catch (e) {}
+    let old = null, ow = Infinity;
+    for (let k = 0; k < localStorage.length; k++) {
+      const key = localStorage.key(k);
+      if (!/^tcjz-ocr2:/.test(key) || key === ocrKeyOf(f)) continue;
+      let w = 0; try { w = JSON.parse(localStorage.getItem(key)).when || 0; } catch (e) {}
+      if (w < ow) { ow = w; old = key; }
+    }
+    if (!old) return;
+    localStorage.removeItem(old);
+  }
+}
 function loadOcrCache() {
   if (!S.video) return;
-  let o = null;
-  try { o = JSON.parse(localStorage.getItem(ocrKey()) || 'null'); } catch (e) {}
-  S.ocrData = o && Array.isArray(o.cues) ? { cues: o.cues.map(([s, e, t, st]) => ({ start: s, end: e, text: t, style: st, fx: false })), video: S.video } : null;
-  if (!O.busy) ocrStat(S.ocrData ? '已有上次的结果：' + S.ocrData.cues.filter(c => c.style === '台词').length + ' 句台词。可以直接开始生成，或者重新识别。' : '', S.ocrData ? 'ok' : '', null);
+  const c = readOcrCache(S.video);
+  S.ocrData = c ? { cues: c, video: S.video } : null;
+  renderOcrQ();
 }
-function renderOcr() {
+function renderOcr() { renderOcrQ(); }
+const pctOf = j => Math.min(1, j.dur ? j.scanT / j.dur : 0);
+function ocrSummary(cues, secs, fresh) {
+  const nd = cues.filter(c => c.style === '台词').length;
+  return (fresh ? '识别完成：' : '已有上次的结果：') + nd + ' 句台词' + (cues.length > nd ? '，另有 ' + (cues.length - nd) + ' 句其他字幕（OP / ED 歌词、标题等，默认不显示）' : '') + (secs ? '，用时 ' + fmtDur(secs) : '') + (fresh ? '' : '。可以直接开始生成，或者重新识别。');
+}
+// 当前视频的状态、按钮，还有多个视频时的进度列表
+function renderOcrQ() {
+  O.busy = Q.jobs.some(j => j.st === 'run' || j.st === 'wait');
+  const j = S.video ? jobOf(S.video) : null;
+  if (j && j.st === 'run') {
+    if (j.phase === 'load') ocrStat(Q.dl && Q.dl < OCR_MB * 1048576 ? '正在下载识别模型 ' + Math.round(Math.min(1, Q.dl / (OCR_MB * 1048576)) * 100) + '%（' + Math.round(Q.dl / 1048576) + ' / ' + OCR_MB + ' MB）…' : '正在准备识别模型…', '', Math.min(0.05, Q.dl / (OCR_MB * 1048576) * 0.05));
+    else ocrStat('正在逐帧找字幕并认字 ' + Math.round(pctOf(j) * 100) + '%（' + fmtDur(j.scanT) + ' / ' + fmtDur(j.dur) + '）· 已认出 ' + j.lines.length + ' 句' + (j.mode === 'seek' ? ' · 兼容模式' : ''), '', Math.min(0.99, 0.05 + 0.95 * pctOf(j)));
+  } else if (j && j.st === 'wait') ocrStat('排队中：前面还有 ' + Q.jobs.filter(x => x.st === 'run').length + ' 个视频正在识别，轮到这一集会自动开始。', '', null);
+  else if (S.ocrData) ocrStat(ocrSummary(S.ocrData.cues, j && j.st === 'done' ? j.secs : 0, !!(j && j.st === 'done' && j.secs)) + (j && j.mode === 'seek' && j.secs ? '（兼容模式）' : ''), 'ok', null);
+  else if (j && j.st === 'none') ocrStat('画面里没找到字幕。这个视频可能没有内嵌字幕，可以把字幕文件拖进来。', 'bad', null);
+  else if (j && j.st === 'stop') ocrStat('已停止', '', null);
+  else if (j && j.st === 'fail') {
+    ocrStat(j.msg, 'bad', null);
+    if (j.dlFail) { const a = document.createElement('a'); a.href = PAGES_URL; a.textContent = PAGES_URL; a.target = '_blank'; a.rel = 'noopener'; $('#ocrStat').appendChild(a); }
+  } else ocrStat('', '', null);
   const b = $('#ocrGo');
-  b.textContent = O.busy ? '停止' : S.ocrData ? '重新识别' : '开始识别';
-  b.disabled = A.busy || !(S.vinfo && S.vinfo.ok);
+  b.textContent = O.busy ? (Q.jobs.filter(x => x.st === 'run' || x.st === 'wait').length > 1 ? '全部停止' : '停止') : S.ocrData ? '重新识别' : '开始识别';
+  b.disabled = A.busy || (!O.busy && !(S.vinfo && S.vinfo.ok));
+  // 多个视频：每一集的进度，点一下换到那一集
+  const box = $('#ocrQ'), many = S.videos.length > 1 && Q.jobs.length > 0;
+  box.hidden = !many;
+  if (!many) return;
+  const done = S.videos.filter(f => { const x = jobOf(f); return x && x.st === 'done'; }).length, need = S.videos.filter(f => jobOf(f)).length;
+  $('#ocrQh').textContent = '内嵌字幕识别 · ' + done + ' / ' + need + ' 集完成' + (O.busy ? ' · 同时识别 ' + Math.min(Q.k, Q.jobs.filter(x => x.st === 'run' || x.st === 'wait').length) + ' 集' : '');
+  $('#ocrQl').innerHTML = S.videos.map((f, k) => {
+    const x = jobOf(f);
+    let t = '有字幕文件', c = 'dim', w = null;
+    if (x) {
+      if (x.st === 'run') { t = x.phase === 'load' ? '准备中' : Math.round(pctOf(x) * 100) + '%'; c = ''; w = x.phase === 'load' ? 0 : pctOf(x); }
+      else if (x.st === 'wait') t = '排队中';
+      else if (x.st === 'done') { t = x.nd + ' 句'; c = 'ok'; }
+      else if (x.st === 'none') { t = '没找到字幕'; c = 'bad'; }
+      else if (x.st === 'fail') { t = '失败'; c = 'bad'; }
+      else if (x.st === 'stop') t = '已停止';
+      else t = '';
+    }
+    return '<li><button type="button" class="oq' + (f === S.video ? ' cur' : '') + '" data-k="' + k + '"' + (f === S.video ? ' aria-current="true"' : '') + (x && x.st === 'fail' ? ' title="' + esc(x.msg || '') + '"' : '') + '><span class="nm">' + esc(f.name) + '</span><span class="os ' + c + '">' + (x && x.st === 'done' ? ICON.check : '') + t + '</span>' + (w != null ? '<i style="width:' + (w * 100).toFixed(1) + '%"></i>' : '') + '</button></li>';
+  }).join('');
 }
+// 进度消息来得很密，列表最多半秒重画一次
+function tickOcrQ() { const now = performance.now(); if (now - Q.tick > 500) { Q.tick = now; renderOcrQ(); } }
 function ocrGroups(cues) {
   const m = cues.filter(c => c.style !== '台词').length, v = cues.length - m, groups = [];
   if (v) groups.push({ key: 'd:台词', label: '台词', names: ['识别出的台词'], count: v, on: true, dialog: true });
@@ -2219,95 +2281,133 @@ async function ocrTidy(lines) {
   return out.sort((a, b) => a.s - b.s).map(x => ({ start: x.s, end: x.e, text: x.text, fx: false, style: x.style }));
 }
 function workerOf(src) { return new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' }); }
-// 识别线程：常驻（模型只加载一次）。listen 换成当前这一轮的消息处理
-function subWorker(listen) {
-  if (!O.w) {
-    O.w = workerOf(SUB_SRC);
-    O.w.onerror = e => { e.preventDefault(); const l = O.listen; O.w = null; if (l) l({ type: 'error', message: '识别线程出错：' + (e.message || '脚本下载失败') }); };
-    O.w.onmessage = e => { if (O.listen) O.listen(e.data); };
+// 每个槽位一个常驻的识别线程；listen 换成当前任务的消息处理
+function slotWorker(slot) {
+  if (!slot.w) {
+    slot.w = workerOf(SUB_SRC); slot.loaded = false;
+    slot.w.onerror = e => { e.preventDefault(); const l = slot.listen; slot.w = null; if (l) l({ type: 'error', message: '识别线程出错：' + (e.message || '脚本下载失败') }); };
+    slot.w.onmessage = e => { if (slot.listen) slot.listen(e.data); };
   }
-  O.listen = listen;
-  return O.w;
+  return slot.w;
 }
-async function ocrLoad(onDl) {
-  let dl = 0;
-  await new Promise((res, rej) => {
-    const w = subWorker(m => {
-      if (m.type === 'dl') { dl += m.n; if (onDl) onDl(dl); }
-      else if (m.type === 'loaded') res();
-      else if (m.type === 'error') rej(new Error(m.message));
-    });
-    w.postMessage({ type: 'load', base: OCR_BASE });
-  });
+function killSlot(slot) { if (slot.w) { try { slot.w.terminate(); } catch (x) {} slot.w = null; slot.loaded = false; } }
+// 把视频加进队列（force：已经有结果的也重新识别）
+function ocrEnqueue(files, force) {
+  for (const f of files) {
+    let j = jobOf(f);
+    if (!j) { j = { file: f, st: 'idle' }; Q.jobs.push(j); }
+    if (j.st === 'run' || j.st === 'wait') continue;
+    const c = force ? null : readOcrCache(f);
+    if (c) { j.st = 'done'; j.nd = c.filter(x => x.style === '台词').length; j.secs = 0; continue; }
+    Object.assign(j, { st: 'wait', msg: '', dlFail: false, cancel: false });
+  }
+  ocrPump();
 }
-async function runOcr() {
-  if (O.busy) { O.cancel = true; if (O.w) O.w.postMessage({ type: 'cancel' }); ocrStat('正在停下…', '', null); return; }
-  if (!(S.video && S.vinfo && S.vinfo.ok) || A.busy) return;
-  const video = S.video, dur = S.vinfo.dur || 1, t0 = performance.now();
-  O.busy = true; O.cancel = false; renderOcr(); renderLoad();
-  const lines = O.last = [];
-  let scanT = 0, mode = 'webcodecs';
-  const status = () => ocrStat('正在逐帧找字幕并认字 ' + Math.round(Math.min(1, scanT / dur) * 100) + '%（' + fmtDur(scanT) + ' / ' + fmtDur(dur) + '）· 已认出 ' + lines.length + ' 句' + (mode === 'seek' ? ' · 兼容模式' : ''), '', Math.min(0.99, 0.05 + 0.95 * scanT / dur));
+// 有空的槽位就开始下一个（先跑正在看的这一集）
+function ocrPump() {
+  for (;;) {
+    if (Q.running >= Q.k) break;
+    const j = Q.jobs.find(x => x.st === 'wait' && x.file === S.video) || Q.jobs.find(x => x.st === 'wait');
+    if (!j) break;
+    let si = Q.slots.findIndex(x => !x.busy);
+    if (si < 0) { si = Q.slots.length; Q.slots.push({ w: null, listen: null, busy: false, loaded: false }); }
+    runJob(j, Q.slots[si]);
+  }
+  renderOcrQ(); renderLoad();
+}
+function ocrStop() {
+  for (const j of Q.jobs) {
+    if (j.st === 'wait') j.st = 'stop';
+    else if (j.st === 'run') { j.cancel = true; if (j.slot && j.slot.w) j.slot.w.postMessage({ type: 'cancel' }); }
+  }
+  renderOcrQ();
+}
+async function runJob(j, slot) {
+  Q.running++; slot.busy = true;
+  Object.assign(j, { st: 'run', phase: 'load', slot, lines: [], scanT: 0, dur: S.video === j.file && S.vinfo ? S.vinfo.dur || 0 : 0, mode: 'webcodecs', t0: performance.now() });
+  O.last = j.lines;
+  renderOcrQ();
   try {
-    ocrStat('正在准备识别模型…', '', 0);
-    await ocrLoad(n => ocrStat('正在下载识别模型 ' + Math.round(Math.min(1, n / (OCR_MB * 1048576)) * 100) + '%（' + Math.round(n / 1048576) + ' / ' + OCR_MB + ' MB）…', '', Math.min(0.99, n / (OCR_MB * 1048576)) * 0.05));
-    if (O.cancel) throw new Error('cancel');
-    status();
+    const w = slotWorker(slot);
+    if (!slot.loaded) {
+      await new Promise((res, rej) => {
+        slot.listen = m => {
+          if (m.type === 'dl') { Q.dl += m.n; tickOcrQ(); }
+          else if (m.type === 'loaded') res();
+          else if (m.type === 'error') rej(new Error(m.message));
+        };
+        w.postMessage({ type: 'load', base: OCR_BASE, threads: Q.threads });
+      });
+      slot.loaded = true;
+    }
+    if (j.cancel) throw new Error('cancel');
+    j.phase = 'scan'; renderOcrQ();
     // MP4 直接用 WebCodecs 解码；其他格式退回到一帧一帧地跳（每秒 4 帧）
     await new Promise((res, rej) => {
       let waitFed = null;
-      const w = subWorker(m => {
-        if (m.type === 'prog') { scanT = m.t; status(); }
-        else if (m.type === 'line') lines.push(m);
+      const send = (msg, tr) => new Promise(r => { waitFed = r; w.postMessage(msg, tr || []); });
+      slot.listen = m => {
+        if (m.type === 'meta') { if (m.dur) j.dur = m.dur; }
+        else if (m.type === 'prog') { j.scanT = m.t; tickOcrQ(); }
+        else if (m.type === 'line') j.lines.push(m);
         else if (m.type === 'fed' || m.type === 'ready') { if (waitFed) { const f = waitFed; waitFed = null; f(); } }
         else if (m.type === 'done') { O.perf = m.perf; res(); }
         else if (m.type === 'error') rej(new Error(m.message));
-        else if (m.type === 'unsupported') {
-          mode = 'seek';
-          (async () => {
-            const v = pool[3], rate = 4;
-            const send = (msg, tr) => new Promise(r => { waitFed = r; w.postMessage(msg, tr || []); });
-            await send({ type: 'start', rate });
-            await withVideo(v, async () => {
-              for (let t = 0.5 / rate; t < dur; t += 1 / rate) {
-                if (O.cancel) break;
-                await seek(v, t);
-                const bm = await createImageBitmap(v);
-                await send({ type: 'frame', t: snap(t), bitmap: bm }, [bm]);
-                scanT = t; if (Math.round(t * rate) % 8 === 0) status();
-              }
-            });
-            w.postMessage({ type: 'end' });
-          })().catch(rej);
-        }
-      });
-      w.postMessage({ type: 'scan', file: video });
+        else if (m.type === 'unsupported') { j.mode = 'seek'; seekScan(j, send).then(() => w.postMessage({ type: 'end' })).catch(rej); }
+      };
+      w.postMessage({ type: 'scan', file: j.file });
     });
-    if (O.cancel) throw new Error('cancel');
-    const cues = await ocrTidy(lines);
-    if (S.video !== video) return;
-    if (!cues.length) throw new Error('画面里没找到字幕。这个视频可能没有内嵌字幕');
-    try { localStorage.setItem(ocrKey(), JSON.stringify({ when: Date.now(), cues: cues.map(c => [+c.start.toFixed(3), +c.end.toFixed(3), c.text, c.style]) })); } catch (e) {}
-    S.ocrData = { cues, video };
-    const nd = cues.filter(c => c.style === '台词').length;
-    ocrStat('识别完成：' + nd + ' 句台词' + (cues.length > nd ? '，另有 ' + (cues.length - nd) + ' 句其他字幕（OP / ED 歌词、标题等，默认不显示）' : '') + '，用时 ' + fmtDur((performance.now() - t0) / 1000) + (mode === 'seek' ? '（兼容模式）' : ''), 'ok', null);
-    if (S.source === 'ocr') applySource();
+    if (j.cancel) throw new Error('cancel');
+    const cues = await ocrTidy(j.lines);
+    j.secs = (performance.now() - j.t0) / 1000;
+    if (!cues.length) { j.st = 'none'; return; }
+    saveOcrCache(j.file, cues);
+    j.st = 'done'; j.nd = cues.filter(c => c.style === '台词').length;
+    if (S.video === j.file) { S.ocrData = { cues, video: j.file }; if (S.source === 'ocr') applySource(); }
   } catch (e) {
     const msg = String((e && e.message) || e);
-    if (msg === 'cancel') ocrStat('已停止', '', null);
-    else if (window.claude || /fetch|network|import|load script|下载/i.test(msg)) {
-      ocrStat('没能下载识别模型（' + msg + '）。在 Claude 里打开的版本不能下载模型，请用 GitHub Pages 上的版本：', 'bad', null);
-      const a = document.createElement('a'); a.href = PAGES_URL; a.textContent = PAGES_URL; a.target = '_blank'; a.rel = 'noopener';
-      $('#ocrStat').appendChild(a);
-    } else ocrStat('识别失败：' + msg, 'bad', null);
+    if (msg === 'cancel') j.st = 'stop';
+    else {
+      j.st = 'fail';
+      j.dlFail = !!window.claude || /fetch|network|import|load script|下载/i.test(msg);
+      j.msg = j.dlFail ? '没能下载识别模型（' + msg + '）。在 Claude 里打开的版本不能下载模型，请用 GitHub Pages 上的版本：' : '识别失败：' + msg;
+      // 模型下不下来的话，后面排队的也不用试了
+      if (j.dlFail) for (const x of Q.jobs) if (x.st === 'wait') Object.assign(x, { st: 'fail', msg: j.msg, dlFail: true });
+    }
     // 中途停下或出错：线程里可能还有半截状态，换一个干净的
-    if (O.w) { try { O.w.terminate(); } catch (x) {} O.w = null; }
+    killSlot(slot);
   } finally {
-    O.listen = null; O.busy = false; O.cancel = false;
-    renderOcr(); renderLoad();
+    j.lines = j.st === 'done' ? null : j.lines; j.slot = null;
+    slot.listen = null; slot.busy = false; Q.running--;
+    ocrPump();
   }
 }
-$('#ocrGo').addEventListener('click', runOcr);
+// 兼容模式：用一个单独的 <video> 一帧一帧地跳过去截图
+async function seekScan(j, send) {
+  const v = document.createElement('video'), url = URL.createObjectURL(j.file);
+  v.muted = true; v.preload = 'auto'; v.playsInline = true; v.src = url; v.lock = Promise.resolve();
+  $('#vids').appendChild(v);
+  try {
+    await waitMeta(v);
+    const dur = j.dur = isFinite(v.duration) ? v.duration : j.dur, rate = 4;
+    await send({ type: 'start', rate });
+    for (let t = 0.5 / rate; t < dur; t += 1 / rate) {
+      if (j.cancel) break;
+      await seek(v, t);
+      const bm = await createImageBitmap(v);
+      await send({ type: 'frame', t: snap(t), bitmap: bm }, [bm]);
+      j.scanT = t; tickOcrQ();
+    }
+  } finally { v.removeAttribute('src'); v.load(); v.remove(); URL.revokeObjectURL(url); }
+}
+// 按钮：有任务在跑就全部停下；否则识别这一集（已经有结果就重新识别），停下来的其他集也接着跑
+$('#ocrGo').addEventListener('click', () => {
+  if (O.busy) { ocrStop(); return; }
+  if (!(S.video && S.vinfo && S.vinfo.ok) || A.busy) return;
+  ocrEnqueue([S.video], true);
+  ocrEnqueue(S.videos.filter(f => f !== S.video && !hasSubFor(f) && (!jobOf(f) || jobOf(f).st !== 'done')), false);
+});
+$('#ocrQl').addEventListener('click', e => { const b = e.target.closest('.oq'); if (!b || A.busy) return; const f = S.videos[+b.dataset.k]; if (f && f !== S.video) setVideo(f); });
 
 /* ---------- 网格交互 ---------- */
 function gridCols() { return getComputedStyle($('#grid')).gridTemplateColumns.split(' ').filter(Boolean).length || 1; }
@@ -2838,6 +2938,7 @@ function setZoom(px, save) {
 $('#zoom').addEventListener('input', () => setZoom(+$('#zoom').value, true));
 { let z = 280; try { const v = +localStorage.getItem('tcjz-zoom'); if (v >= 120 && v <= 640) z = v; } catch (e) {} setZoom(z, false); }
 
+if (!SHOW_ASR) document.querySelector('#srcg .src[data-src="asr"]').hidden = true;
 getDl();
 renderLoad();
 })();
